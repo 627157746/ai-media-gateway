@@ -172,16 +172,17 @@ func (s *Store) RecordSuccess(ctx context.Context, id string, now time.Time) err
 	return oneRow(res, err)
 }
 
-// RecordFailure bumps counters and applies the computed cooldown.
-func (s *Store) RecordFailure(ctx context.Context, id string, errMsg string, cooldownUntil *time.Time, now time.Time) error {
+// RecordFailure bumps counters and records the error. It never sets a
+// cooldown: a failed account stays selectable for the next call.
+func (s *Store) RecordFailure(ctx context.Context, id string, errMsg string, now time.Time) error {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE accounts SET failure_count=failure_count+1, fail_count=fail_count+1,
-		 last_error=?, last_error_at=?, cooldown_until=?, last_used_at=?, updated_at=? WHERE id=?`,
-		errMsg, now.UnixMilli(), msOrNil(cooldownUntil), now.UnixMilli(), now.UnixMilli(), id)
+		 last_error=?, last_error_at=?, cooldown_until=NULL, last_used_at=?, updated_at=? WHERE id=?`,
+		errMsg, now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), id)
 	return oneRow(res, err)
 }
 
-// ResetAccount clears cooldown and error state (admin action).
+// ResetAccount clears the error state (admin action).
 func (s *Store) ResetAccount(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE accounts SET cooldown_until=NULL, fail_count=0, last_error=NULL,

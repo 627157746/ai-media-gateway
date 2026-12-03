@@ -1,5 +1,5 @@
 import { admin } from '../api.js';
-import { h, pill, switchEl, openSheet, sheetButtons, confirmDialog, toast, errMsg, relTime, fmtTime, isSheetOpen, field, mergeOpts, more, voiceEditor, proxyField, maskProxy, proxies, proxyLabel } from '../ui.js';
+import { h, pill, switchEl, openSheet, sheetButtons, confirmDialog, toast, errMsg, relTime, isSheetOpen, field, mergeOpts, more, voiceEditor, proxyField, maskProxy, proxies, proxyLabel } from '../ui.js';
 
 const TYPE_DEFAULTS = {
   fal: 'https://queue.fal.run',
@@ -11,9 +11,6 @@ const TYPE_LABELS = { fal: 'fal', elevenlabs: 'ElevenLabs', fishaudio: 'Fish Aud
 const typeLabel = t => TYPE_LABELS[t] || t;
 
 function statePill(a) {
-  if (a.state === 'cooling' && a.cooldown_until) {
-    return pill(`冷却至 ${fmtTime(a.cooldown_until)}`, 'warn');
-  }
   if (a.state === 'disabled') return pill('已停用', 'dim');
   return pill('正常', 'ok');
 }
@@ -44,7 +41,7 @@ function render(listEl, providers, reload) {
   listEl.textContent = '';
   listEl.append(h('div', {
     class: 'muted fs12 m4y',
-    text: '一个平台可以添加多个 API Key，按优先级和权重自动轮流使用，出错的 key 会自动冷却并切换。',
+    text: '一个平台可以添加多个 API Key，按优先级和权重自动轮流使用，出错的 key 会自动切换到下一个。',
   }));
   for (const p of providers) listEl.append(providerCard(p, reload));
   listEl.append(
@@ -106,7 +103,7 @@ function accountRow(p, a, reload) {
         `优先级 ${a.priority} · 权重 ${a.weight} · 成功 ${a.success_count} / 失败 ${a.failure_count}` +
         (a.last_used_at ? ` · 最近使用 ${relTime(a.last_used_at)}` : '') +
         (a.proxy_url ? ` · 代理：${proxyLabel(a.proxy_url, proxyPool)}` : ''))),
-    a.state === 'cooling' || a.last_error ? h('button', {
+    a.last_error ? h('button', {
       class: 'btn sm', text: '重置', onclick: async () => {
         try { await admin(`/admin/accounts/${a.id}/reset`, { method: 'POST' }); toast('已重置', 'ok'); reload(); }
         catch (e) { toast(errMsg(e), 'bad'); }

@@ -262,8 +262,8 @@ func (h *handler) patchProvider(w http.ResponseWriter, r *http.Request) {
 	h.getProvider(w, r)
 }
 
-// upstreamCall picks the highest-priority enabled account with a key
-// (non-cooling preferred), resolves the effective proxy, decrypts the key and
+// upstreamCall picks the highest-priority enabled account with a key,
+// resolves the effective proxy, decrypts the key and
 // builds a provider.Call for an admin-side upstream query. The returned key is
 // the plaintext one — callers must pass errors through scrubKey.
 //
@@ -273,23 +273,13 @@ func (h *handler) upstreamCall(ctx context.Context, p *store.Provider, allowAnon
 	if err != nil {
 		return provider.Call{}, "", err
 	}
-	var pick, cooling *store.Account
-	now := h.now()
+	var pick *store.Account
 	for _, a := range accs { // ListAccounts is ordered by priority DESC
 		if !a.Enabled || len(a.APIKeyEnc) == 0 {
 			continue
 		}
-		if a.CooldownUntil != nil && a.CooldownUntil.After(now) {
-			if cooling == nil {
-				cooling = a
-			}
-			continue
-		}
 		pick = a
 		break
-	}
-	if pick == nil {
-		pick = cooling
 	}
 	if pick == nil && !allowAnonymous {
 		return provider.Call{}, "", bad("该平台还没有可用的 key，请先添加")
@@ -326,8 +316,8 @@ func (h *handler) upstreamCall(ctx context.Context, p *store.Provider, allowAnon
 }
 
 // upstreamModels lists a provider's model catalog via the adapter's
-// ModelLister, using the highest-priority enabled account that has a key
-// (non-cooling preferred). fal may query anonymously; other types 400
+// ModelLister, using the highest-priority enabled account that has a key.
+// fal may query anonymously; other types 400
 // without a key. The key never reaches the response.
 func (h *handler) upstreamModels(w http.ResponseWriter, r *http.Request) {
 	p, err := h.st.GetProvider(r.Context(), r.PathValue("id"))
@@ -605,7 +595,6 @@ type accountOut struct {
 	Weight        int             `json:"weight"`
 	Enabled       bool            `json:"enabled"`
 	State         string          `json:"state"`
-	CooldownUntil *time.Time      `json:"cooldown_until"`
 	FailCount     int64           `json:"fail_count"`
 	SuccessCount  int64           `json:"success_count"`
 	FailureCount  int64           `json:"failure_count"`
@@ -620,14 +609,12 @@ func (h *handler) accountOut(a *store.Account) accountOut {
 	state := "active"
 	if !a.Enabled {
 		state = "disabled"
-	} else if a.CooldownUntil != nil && a.CooldownUntil.After(h.now()) {
-		state = "cooling"
 	}
 	return accountOut{
 		ID: a.ID, ProviderID: a.ProviderID, Name: a.Name,
 		APIKeyMasked: h.maskKey(a.APIKeyEnc), BaseURL: a.BaseURL, ProxyURL: a.ProxyURL, Options: a.Options,
 		Priority: a.Priority, Weight: a.Weight, Enabled: a.Enabled, State: state,
-		CooldownUntil: a.CooldownUntil, FailCount: a.FailCount,
+		FailCount:     a.FailCount,
 		SuccessCount: a.SuccessCount, FailureCount: a.FailureCount,
 		LastError: a.LastError, LastErrorAt: a.LastErrorAt, LastUsedAt: a.LastUsedAt,
 		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,

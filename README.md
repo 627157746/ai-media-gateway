@@ -5,7 +5,7 @@
 核心能力：
 
 - **多账户池**：同一供应商下可挂多个 API Key，按优先级分组 + 平滑加权轮询（SWRR）分配请求。
-- **故障转移与冷却**：上游 401/402/429/5xx 等错误自动换账户重试；按错误类别分别设置冷却时间（限速短冷却、余额不足长冷却、认证错误超长冷却），支持指数退避。
+- **故障转移**：上游 401/402/429/5xx 等错误自动换下一个账户重试；失败只做记录（累计失败次数、最后错误），不会停用或冷却该账户，下次请求照常参与轮询。
 - **任务亲和**：视频等异步任务提交后绑定到提交成功的账户，后续轮询始终走同一账户。
 - **密钥加密**：账户 API Key 使用 `MASTER_KEY`（AES-256-GCM）加密存储，管理接口只返回掩码。
 - **请求日志**：每次 `/v1/*` 请求记录模型/供应商/账户/重试次数/耗时，可通过管理接口查询。
@@ -45,11 +45,6 @@ docker compose up -d --build
 | `HTTP_TIMEOUT` | `5m` | 单次上游 HTTP 调用超时 |
 | `LOG_RETENTION` | `720h` | 请求日志保留时长（每小时清理一次） |
 | `CORS_ORIGINS` | `*` | 允许的跨域来源，逗号分隔 |
-| `COOLDOWN_RATELIMIT` | `60s` | 429 限流冷却（优先使用上游 Retry-After） |
-| `COOLDOWN_UPSTREAM` | `30s` | 上游 5xx 冷却基数（按 fail_count 指数退避） |
-| `COOLDOWN_UPSTREAM_MAX` | `10m` | 上游冷却上限 |
-| `COOLDOWN_QUOTA` | `1h` | 余额不足 / 配额冷却 |
-| `COOLDOWN_AUTH` | `24h` | 认证失败冷却 |
 | `MAX_ATTEMPTS` | `0` | 单请求最大尝试账户数（0 = 不限，直到无可用账户） |
 
 ## 管理 API 快速上手
@@ -144,12 +139,12 @@ curl -X POST http://localhost:8090/admin/models \
 
 - **选择**：每次请求按 priority 降序分组，组内按权重做平滑加权轮询；前一组的所有账户尝试过（或可转移的错误发生后）才会落到下一组。
 - **故障转移**：认证失败 / 配额耗尽 / 限流 / 上游 5xx 会自动换账户重试；参数错误、内容审核拒绝等不重试。
-- **冷却**：失败账户按错误类别冷却（见环境变量表），冷却后自动恢复；成功后计数清零。
+- **失败记录**：失败账户只累加失败次数并记录最后错误，不会停用或冷却；再次成功时 `fail_count` 清零。
 - **任务亲和**：`/v1/videos` 提交成功后，任务与使用的账户绑定，`GET /v1/videos/{id}` 轮询始终走该账户；账户被删除则任务标记失败。
 - 观察与干预：
 
 ```bash
-curl http://localhost:8090/admin/status -H "Authorization: Bearer admintoken"   # 各账户 state/cooling/计数
+curl http://localhost:8090/admin/status -H "Authorization: Bearer admintoken"   # 各账户 state/计数/最后错误
 curl -X POST http://localhost:8090/admin/accounts/<id>/reset -H "Authorization: Bearer admintoken"  # 手动复位
 curl "http://localhost:8090/admin/logs?limit=50" -H "Authorization: Bearer admintoken"              # 请求日志
 curl "http://localhost:8090/admin/tasks?status=queued" -H "Authorization: Bearer admintoken"        # 视频任务

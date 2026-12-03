@@ -30,22 +30,17 @@ type Result struct {
 	Attempts  int
 }
 
-// NoAccountError means no account is eligible right now.
-// SoonestRetry is the earliest enabled account's cooldown_until (zero if none enabled).
+// NoAccountError means no account is eligible right now — every account of the
+// provider is disabled or filtered out by the model's account allowlist.
 type NoAccountError struct {
-	ProviderID   string
-	SoonestRetry time.Time
+	ProviderID string
 }
 
 func (e *NoAccountError) Error() string {
-	if e.SoonestRetry.IsZero() {
-		return fmt.Sprintf("no enabled account available for provider %q", e.ProviderID)
-	}
-	return fmt.Sprintf("all accounts for provider %q are cooling down; retry at %s",
-		e.ProviderID, e.SoonestRetry.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("no enabled account available for provider %q", e.ProviderID)
 }
 
-// Pool selects accounts, runs attempts with failover, and tracks health.
+// Pool selects accounts and runs attempts with failover.
 type Pool struct {
 	st      *store.Store
 	box     *secret.Box
@@ -74,9 +69,9 @@ func (p *Pool) Do(ctx context.Context, m Resolved, fn func(ctx context.Context, 
 	if err != nil {
 		return Result{}, err
 	}
-	eligible := p.eligible(accs, m, p.now())
+	eligible := p.eligible(accs, m)
 	if len(eligible) == 0 {
-		return Result{}, &NoAccountError{ProviderID: m.Provider.ID, SoonestRetry: soonestRetry(accs, p.now())}
+		return Result{}, &NoAccountError{ProviderID: m.Provider.ID}
 	}
 	attempts := p.attemptOrder(m.Provider.ID, eligible)
 	if p.cfg.MaxAttempts > 0 && len(attempts) > p.cfg.MaxAttempts {
@@ -108,7 +103,7 @@ func (p *Pool) Do(ctx context.Context, m Resolved, fn func(ctx context.Context, 
 			return Result{AccountID: lastID, Attempts: i + 1}, err
 		}
 		lastUE = ue
-		p.cool(ctx, a, ue)
+		p.recordFailure(ctx, a, ue)
 		lastErr = err
 	}
 	// All attempts failed: surface the last vendor error so single-account
@@ -120,7 +115,7 @@ func (p *Pool) Do(ctx context.Context, m Resolved, fn func(ctx context.Context, 
 }
 
 // CallFor builds a Call for a specific account (task affinity): the account is
-// used even when disabled or cooling; a deleted account is an error.
+// used even when disabled; a deleted account is an error.
 func (p *Pool) CallFor(ctx context.Context, m Resolved, accountID string) (provider.Call, error) {
 	a, err := p.st.GetAccount(ctx, accountID)
 	if err != nil {
@@ -196,7 +191,7 @@ func (p *Pool) callFor(ctx context.Context, a *store.Account, m Resolved) (provi
 	return call, nil
 }
 
-func (p *Pool) eligible(accs []*store.Account, m Resolved, now time.Time) []*store.Account {
+func (p *Pool) eligible(accs []*store.Account, m Resolved) []*store.Account {
 	var allowed map[string]bool
 	if len(m.AllowedAccounts) > 0 {
 		allowed = map[string]bool{}
@@ -209,9 +204,6 @@ func (p *Pool) eligible(accs []*store.Account, m Resolved, now time.Time) []*sto
 		if !a.Enabled {
 			continue
 		}
-		if a.CooldownUntil != nil && a.CooldownUntil.After(now) {
-			continue
-		}
 		if allowed != nil && !allowed[a.ID] {
 			continue
 		}
@@ -220,51 +212,12 @@ func (p *Pool) eligible(accs []*store.Account, m Resolved, now time.Time) []*sto
 	return out
 }
 
-func soonestRetry(accs []*store.Account, now time.Time) time.Time {
-	var soonest time.Time
-	for _, a := range accs {
-		if !a.Enabled || a.CooldownUntil == nil || !a.CooldownUntil.After(now) {
-			continue
-		}
-		if soonest.IsZero() || a.CooldownUntil.Before(soonest) {
-			soonest = *a.CooldownUntil
-		}
-	}
-	return soonest
-}
-
-// cool applies the class-specific cooldown and records the failure.
-func (p *Pool) cool(ctx context.Context, a *store.Account, ue *media.UpstreamError) {
-	now := p.now()
-	var until *time.Time
-	var d time.Duration
-	switch ue.Class {
-	case media.ClassRateLimit:
-		d = p.cfg.RateLimit
-		if ue.RetryAfter > 0 {
-			d = ue.RetryAfter
-		}
-	case media.ClassUpstream:
-		// base * 2^(fail_count-1) capped at max; fail_count here is the
-		// consecutive count after this failure = a.FailCount+1.
-		shift := a.FailCount
-		if shift > 62 {
-			shift = 62
-		}
-		d = p.cfg.Upstream * (1 << shift)
-		if d <= 0 || d > p.cfg.UpstreamMax {
-			d = p.cfg.UpstreamMax
-		}
-	case media.ClassQuota:
-		d = p.cfg.Quota
-	case media.ClassAuth:
-		d = p.cfg.Auth
-	}
-	if d > 0 {
-		t := now.Add(d)
-		until = &t
-	}
-	_ = p.st.RecordFailure(context.WithoutCancel(ctx), a.ID, ue.Error(), until, now)
+// recordFailure logs a failed call. It does not cool the account down or
+// otherwise exclude it from selection: the account stays eligible so the next
+// request keeps using it (the failure is still counted and visible in the
+// admin console).
+func (p *Pool) recordFailure(ctx context.Context, a *store.Account, ue *media.UpstreamError) {
+	_ = p.st.RecordFailure(context.WithoutCancel(ctx), a.ID, ue.Error(), p.now())
 }
 
 // ---- smooth weighted round-robin (nginx style) ----

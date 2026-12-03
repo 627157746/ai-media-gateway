@@ -102,9 +102,9 @@ func (h *handler) loadSchemaFor(ctx context.Context, prov *store.Provider, m *st
 		h.cacheSchema(key, nil, true)
 		return nil, err
 	}
-	// NOT pool.Do: a schema read is not a generation, so it must neither cool
-	// an account down on a docs-host hiccup nor RecordSuccess (which clears the
-	// cooldown and fail_count of an account that is failing real traffic).
+	// NOT pool.Do: a schema read is not a generation, so it must neither log a
+	// failure nor RecordSuccess (which would clear the fail_count of an account
+	// that is failing real traffic).
 	call, err := h.schemaCall(ctx, res)
 	if err != nil {
 		h.cacheSchema(key, nil, true)

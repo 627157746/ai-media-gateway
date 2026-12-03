@@ -37,13 +37,7 @@ func newFixture(t *testing.T) *fixture {
 		st:  st,
 		box: secret.New("mk"),
 		cur: time.UnixMilli(1700000000000),
-		cfg: config.Cooldowns{
-			RateLimit:   60 * time.Second,
-			Upstream:    30 * time.Second,
-			UpstreamMax: 10 * time.Minute,
-			Quota:       time.Hour,
-			Auth:        24 * time.Hour,
-		},
+		cfg: config.Cooldowns{},
 	}
 	return f
 }
@@ -133,89 +127,36 @@ func TestPriorityOrdering(t *testing.T) {
 	}
 }
 
-func TestCoolingSkippedAndReturns(t *testing.T) {
-	f := newFixture(t)
-	f.provider(t, "p1")
-	f.account(t, "acc-a", "p1", 0, 1)
-	f.account(t, "acc-b", "p1", 0, 1)
-	until := f.cur.Add(time.Minute)
-	f.st.RecordFailure(context.Background(), "acc-a", "x", &until, f.cur)
-	p := f.pool()
-
-	var calls []string
-	if _, err := p.Do(context.Background(), resolved("p1"), ok(&calls)); err != nil {
-		t.Fatal(err)
-	}
-	if len(calls) != 1 || calls[0] != "acc-b" {
-		t.Fatalf("cooling not skipped: %v", calls)
-	}
-
-	f.cur = f.cur.Add(2 * time.Minute) // past cooldown
-	seen := map[string]bool{}
-	for i := 0; i < 2; i++ {
-		res, err := p.Do(context.Background(), resolved("p1"), ok(&calls))
-		if err != nil {
-			t.Fatal(err)
-		}
-		seen[res.AccountID] = true
-	}
-	if !seen["acc-a"] {
-		t.Fatal("cooled account did not return")
-	}
-}
-
-func TestRetryAfterHonored(t *testing.T) {
+// A failed account is recorded but never excluded: it keeps taking traffic.
+func TestFailureDoesNotExcludeAccount(t *testing.T) {
 	f := newFixture(t)
 	f.provider(t, "p1")
 	f.account(t, "acc-a", "p1", 0, 1)
 	p := f.pool()
-	p.Do(context.Background(), resolved("p1"), func(context.Context, provider.Call) error {
-		return &media.UpstreamError{Class: media.ClassRateLimit, Status: 429, RetryAfter: 5 * time.Minute}
-	})
-	got, _ := f.st.GetAccount(context.Background(), "acc-a")
-	want := f.cur.Add(5 * time.Minute)
-	if got.CooldownUntil == nil || !got.CooldownUntil.Equal(want) {
-		t.Fatalf("cooldown=%v want %v", got.CooldownUntil, want)
-	}
-}
-
-func TestUpstreamBackoffDoublingAndCap(t *testing.T) {
-	f := newFixture(t)
-	f.provider(t, "p1")
-	f.account(t, "acc-a", "p1", 0, 1)
-	f.cfg.Upstream = 10 * time.Second
-	f.cfg.UpstreamMax = 45 * time.Second
-	p := f.pool()
-	wantDurs := []time.Duration{10, 20, 40, 45, 45}
-	for i, want := range wantDurs {
-		failAt := f.cur
-		_, err := p.Do(context.Background(), resolved("p1"), func(context.Context, provider.Call) error {
-			return &media.UpstreamError{Class: media.ClassUpstream, Status: 502}
+	seen := map[string]int{}
+	for i := 0; i < 4; i++ {
+		var calls []string
+		_, err := p.Do(context.Background(), resolved("p1"), func(_ context.Context, c provider.Call) error {
+			calls = append(calls, c.Account.ID)
+			seen[c.Account.ID]++
+			return &media.UpstreamError{Class: media.ClassUpstream, Status: 500, Message: "boom"}
 		})
-		var ue *media.UpstreamError
-		if !errors.As(err, &ue) {
-			t.Fatalf("iter %d: %v", i, err)
+		if err == nil {
+			t.Fatal("expected error")
 		}
-		got, _ := f.st.GetAccount(context.Background(), "acc-a")
-		exp := failAt.Add(want * time.Second)
-		if got.CooldownUntil == nil || !got.CooldownUntil.Equal(exp) {
-			t.Fatalf("iter %d: cooldown=%v want %v", i, got.CooldownUntil, exp)
+		if len(calls) != 1 || calls[0] != "acc-a" {
+			t.Fatalf("iter %d: calls=%v", i, calls)
 		}
-		f.cur = f.cur.Add(want*time.Second + time.Second) // past cooldown
 	}
-}
-
-func TestAuthCooldown24h(t *testing.T) {
-	f := newFixture(t)
-	f.provider(t, "p1")
-	f.account(t, "acc-a", "p1", 0, 1)
-	p := f.pool()
-	p.Do(context.Background(), resolved("p1"), func(context.Context, provider.Call) error {
-		return &media.UpstreamError{Class: media.ClassAuth, Status: 401, Message: "bad key"}
-	})
+	if seen["acc-a"] != 4 {
+		t.Fatalf("account stopped being used after failure: %v", seen)
+	}
 	got, _ := f.st.GetAccount(context.Background(), "acc-a")
-	if got.CooldownUntil == nil || !got.CooldownUntil.Equal(f.cur.Add(24*time.Hour)) {
-		t.Fatalf("cooldown=%v", got.CooldownUntil)
+	if got.FailCount != 4 || got.FailureCount != 4 || !strings.Contains(got.LastError, "boom") {
+		t.Fatalf("failures not recorded: %+v", got)
+	}
+	if got.CooldownUntil != nil {
+		t.Fatalf("cooldown set on failure: %+v", got)
 	}
 }
 
@@ -223,7 +164,6 @@ func TestSuccessResetsFailCount(t *testing.T) {
 	f := newFixture(t)
 	f.provider(t, "p1")
 	f.account(t, "acc-a", "p1", 0, 1)
-	f.cfg.Upstream = time.Second
 	p := f.pool()
 	p.Do(context.Background(), resolved("p1"), func(context.Context, provider.Call) error {
 		return &media.UpstreamError{Class: media.ClassUpstream, Status: 500}
@@ -232,19 +172,19 @@ func TestSuccessResetsFailCount(t *testing.T) {
 	if got.FailCount != 1 {
 		t.Fatalf("fail_count=%d", got.FailCount)
 	}
-	f.cur = f.cur.Add(2 * time.Second)
 	if _, err := p.Do(context.Background(), resolved("p1"), func(context.Context, provider.Call) error {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+
 	got, _ = f.st.GetAccount(context.Background(), "acc-a")
 	if got.FailCount != 0 || got.SuccessCount != 1 {
 		t.Fatalf("after success: %+v", got)
 	}
 }
 
-func TestInvalidNoFailoverNoCooldown(t *testing.T) {
+func TestInvalidNoFailoverNoRecord(t *testing.T) {
 	f := newFixture(t)
 	f.provider(t, "p1")
 	f.account(t, "acc-a", "p1", 0, 1)
@@ -264,7 +204,7 @@ func TestInvalidNoFailoverNoCooldown(t *testing.T) {
 	}
 	got, _ := f.st.GetAccount(context.Background(), calls[0])
 	if got.CooldownUntil != nil || got.FailCount != 0 {
-		t.Fatalf("cooled on invalid: %+v", got)
+		t.Fatalf("invalid error recorded as failure: %+v", got)
 	}
 }
 
@@ -284,31 +224,8 @@ func TestFinalNoFailover(t *testing.T) {
 		t.Fatalf("err=%v calls=%v", err, calls)
 	}
 	got, _ := f.st.GetAccount(context.Background(), calls[0])
-	if got.CooldownUntil != nil {
-		t.Fatal("final error cooled the account")
-	}
-}
-
-func TestAllCoolingNoAccount(t *testing.T) {
-	f := newFixture(t)
-	f.provider(t, "p1")
-	f.account(t, "acc-a", "p1", 0, 1)
-	f.account(t, "acc-b", "p1", 0, 1)
-	soon := f.cur.Add(30 * time.Second)
-	later := f.cur.Add(2 * time.Minute)
-	f.st.RecordFailure(context.Background(), "acc-a", "x", &later, f.cur)
-	f.st.RecordFailure(context.Background(), "acc-b", "x", &soon, f.cur)
-	p := f.pool()
-	_, err := p.Do(context.Background(), resolved("p1"), func(context.Context, provider.Call) error {
-		t.Fatal("should not be called")
-		return nil
-	})
-	var nae *NoAccountError
-	if !errors.As(err, &nae) {
-		t.Fatalf("err: %v", err)
-	}
-	if !nae.SoonestRetry.Equal(soon) {
-		t.Fatalf("soonest=%v want %v", nae.SoonestRetry, soon)
+	if got.CooldownUntil != nil || got.FailCount != 0 {
+		t.Fatalf("final error recorded as failure: %+v", got)
 	}
 }
 
@@ -323,7 +240,7 @@ func TestAllDisabledNoAccount(t *testing.T) {
 		return nil
 	})
 	var nae *NoAccountError
-	if !errors.As(err, &nae) || !nae.SoonestRetry.IsZero() {
+	if !errors.As(err, &nae) {
 		t.Fatalf("err: %v", err)
 	}
 }
@@ -359,7 +276,7 @@ func TestSingleAccountSurfacesUpstreamError(t *testing.T) {
 	}
 }
 
-func TestCtxCancelStopsWithoutCooldown(t *testing.T) {
+func TestCtxCancelStopsWithoutRecord(t *testing.T) {
 	f := newFixture(t)
 	f.provider(t, "p1")
 	f.account(t, "acc-a", "p1", 0, 1)
@@ -375,7 +292,7 @@ func TestCtxCancelStopsWithoutCooldown(t *testing.T) {
 	}
 	got, _ := f.st.GetAccount(context.Background(), calls[0])
 	if got.CooldownUntil != nil || got.FailCount != 0 {
-		t.Fatalf("cooled on cancel: %+v", got)
+		t.Fatalf("cancel recorded as failure: %+v", got)
 	}
 }
 
@@ -387,12 +304,11 @@ func TestCallFor(t *testing.T) {
 	f.account(t, "acc-d", "p1", 0, 1)
 	p := f.pool()
 
-	// cooling account still callable
-	until := f.cur.Add(time.Hour)
-	f.st.RecordFailure(context.Background(), "acc-a", "x", &until, f.cur)
+	// account with a recorded failure is still callable
+	f.st.RecordFailure(context.Background(), "acc-a", "x", f.cur)
 	c, err := p.CallFor(context.Background(), resolved("p1"), "acc-a")
 	if err != nil || c.Account.ID != "acc-a" || c.Account.APIKey != "key-acc-a" {
-		t.Fatalf("cooling call: %+v %v", c, err)
+		t.Fatalf("failed call: %+v %v", c, err)
 	}
 	// disabled account still callable
 	en := false
@@ -448,8 +364,8 @@ func TestNonUpstreamErrorStops(t *testing.T) {
 		t.Fatalf("err=%v calls=%v", err, calls)
 	}
 	got, _ := f.st.GetAccount(context.Background(), calls[0])
-	if got.CooldownUntil != nil {
-		t.Fatal("cooled on non-upstream error")
+	if got.FailCount != 0 {
+		t.Fatal("non-upstream error recorded as failure")
 	}
 }
 

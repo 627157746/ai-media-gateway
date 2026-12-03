@@ -160,13 +160,11 @@ func TestAccountHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	until := time.UnixMilli(now.Add(time.Minute).UnixMilli()) // ms-truncated like the DB
-	if err := st.RecordFailure(ctx, "a1", "boom", &until, now); err != nil {
+	if err := st.RecordFailure(ctx, "a1", "boom", now); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := st.GetAccount(ctx, "a1")
-	if got.FailCount != 1 || got.FailureCount != 1 || got.CooldownUntil == nil ||
-		!got.CooldownUntil.Equal(until) || got.LastError != "boom" {
+	if got.FailCount != 1 || got.FailureCount != 1 || got.CooldownUntil != nil || got.LastError != "boom" {
 		t.Fatalf("after failure: %+v", got)
 	}
 	if err := st.RecordSuccess(ctx, "a1", now); err != nil {
@@ -176,7 +174,7 @@ func TestAccountHealth(t *testing.T) {
 	if got.FailCount != 0 || got.SuccessCount != 1 || got.CooldownUntil != nil || got.LastUsedAt == nil {
 		t.Fatalf("after success: %+v", got)
 	}
-	st.RecordFailure(ctx, "a1", "x", &until, now)
+	st.RecordFailure(ctx, "a1", "x", now)
 	if err := st.ResetAccount(ctx, "a1"); err != nil {
 		t.Fatal(err)
 	}

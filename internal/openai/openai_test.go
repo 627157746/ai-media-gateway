@@ -85,10 +85,7 @@ func newEnv(t *testing.T) *env {
 	}
 	t.Cleanup(func() { st.Close() })
 	box := secret.New("mk")
-	pool := accounts.New(st, box, config.Cooldowns{
-		RateLimit: time.Minute, Upstream: 30 * time.Second, UpstreamMax: 10 * time.Minute,
-		Quota: time.Hour, Auth: 24 * time.Hour,
-	}, netproxy.NewClients(0), nil)
+	pool := accounts.New(st, box, config.Cooldowns{}, netproxy.NewClients(0), nil)
 	cfg := config.Config{AdminToken: "adm", MaxBodyBytes: 64 << 20, CORSOrigins: []string{"*"}}
 	_, key, _ := st.CreateAPIKey(context.Background(), "t", nil)
 	return &env{

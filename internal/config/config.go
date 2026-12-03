@@ -9,12 +9,9 @@ import (
 	"time"
 )
 
+// Cooldowns carries the retry/backoff tuning. MaxAttempts caps how many
+// accounts one request may try; ImageTimeout bounds a single upstream call.
 type Cooldowns struct {
-	RateLimit    time.Duration
-	Upstream     time.Duration
-	UpstreamMax  time.Duration
-	Quota        time.Duration
-	Auth         time.Duration
 	MaxAttempts  int
 	ImageTimeout time.Duration
 }
@@ -82,11 +79,6 @@ func Load() (Config, error) {
 		LogRetention: dur("LOG_RETENTION", 720*time.Hour),
 		CORSOrigins:  list(str("CORS_ORIGINS", "*")),
 		Cooldowns: Cooldowns{
-			RateLimit:    dur("COOLDOWN_RATELIMIT", time.Minute),
-			Upstream:     dur("COOLDOWN_UPSTREAM", 30*time.Second),
-			UpstreamMax:  dur("COOLDOWN_UPSTREAM_MAX", 10*time.Minute),
-			Quota:        dur("COOLDOWN_QUOTA", time.Hour),
-			Auth:         dur("COOLDOWN_AUTH", 24*time.Hour),
 			MaxAttempts:  num("MAX_ATTEMPTS", 0),
 			ImageTimeout: dur("IMAGE_TIMEOUT", 5*time.Minute),
 		},
