@@ -1,0 +1,6 @@
+{"file":".trellis/spec/backend/directory-structure.md","reason":"Adapter package layout and gateway registration checklist"}
+{"file":".trellis/spec/backend/provider-adapters.md","reason":"Existing adapter and model capability conventions"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Upstream error mapping and final semantics for image POSTs"}
+{"file":".trellis/spec/backend/openai-api.md","reason":"Gateway image route and capability contracts"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"HTTP fixtures, network safety and verification commands"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Keep provider, image routes and model capability behavior aligned"}

@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Required Go checks, upstream fixtures and media/credential handling"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Check failover and final behavior without submitting duplicate jobs"}
+{"file":".trellis/spec/backend/openai-api.md","reason":"Verify compatibility of both gateway image endpoints and model metadata"}
+{"file":".trellis/spec/backend/provider-adapters.md","reason":"Review adapter contract and capabilities"}
