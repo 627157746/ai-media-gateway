@@ -204,6 +204,7 @@ func imageParams(req media.ImageRequest) map[string]any {
 	putStr(p, "prompt", clipRunes(req.Prompt, 2000))
 	putNum(p, "n", req.N)
 	putStr(p, "size", req.Size)
+	putStr(p, "aspect_ratio", clipRunes(req.AspectRatio, 64))
 	putStr(p, "quality", req.Quality)
 	putStr(p, "background", req.Background)
 	putStr(p, "resolution", req.Resolution)

@@ -20,6 +20,7 @@ import (
 	"ai-media-gateway/internal/store"
 	"ai-media-gateway/internal/web"
 
+	_ "ai-media-gateway/internal/provider/chatgpt2api"
 	_ "ai-media-gateway/internal/provider/elevenlabs"
 	_ "ai-media-gateway/internal/provider/fal"
 	_ "ai-media-gateway/internal/provider/fishaudio"

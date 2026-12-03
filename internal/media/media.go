@@ -83,6 +83,7 @@ type ImageRequest struct {
 	Prompt         string
 	N              int
 	Size           string
+	AspectRatio    string
 	Quality        string
 	Background     string
 	Resolution     string

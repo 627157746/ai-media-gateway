@@ -21,6 +21,7 @@ type imageJSONIn struct {
 	N              any            `json:"n"`
 	Count          any            `json:"count"`
 	Size           string         `json:"size"`
+	AspectRatio    string         `json:"aspect_ratio"`
 	Quality        string         `json:"quality"`
 	Background     string         `json:"background"`
 	Resolution     string         `json:"resolution"`
@@ -47,6 +48,7 @@ func (in *imageJSONIn) toRequest(edit bool) (media.ImageRequest, error) {
 		Prompt:         in.Prompt,
 		N:              cnt,
 		Size:           in.Size,
+		AspectRatio:    in.AspectRatio,
 		Quality:        in.Quality,
 		Background:     in.Background,
 		Resolution:     in.Resolution,
@@ -104,6 +106,7 @@ func (h *handler) editImage(w http.ResponseWriter, r *http.Request) {
 		in.Model = fv("model")
 		in.Prompt = fv("prompt")
 		in.Size = fv("size")
+		in.AspectRatio = fv("aspect_ratio")
 		in.Quality = fv("quality")
 		in.Background = fv("background")
 		in.Resolution = fv("resolution")

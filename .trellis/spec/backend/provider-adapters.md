@@ -79,6 +79,53 @@ The admin endpoint reuses `handler.upstreamCall` (shared with `upstreamModels`) 
 - The adapter reports the dropped names through the optional `provider.VideoParamIgnorer` (`IgnoredVideoParams`); `buildVideoInput` never reads those fields, so the submitted body is identical to one without them (`TestVideoIgnoresUnsupportedControls`). The handler writes the names to `request_logs.params.ignored` — the adapter itself does not log.
 - Other checks still fail fast: empty prompt, reference-image limits, etc.
 
+## chatgpt2api images (`internal/provider/chatgpt2api`, type `chatgpt2api`)
+
+### Scope / Trigger
+
+A self-hosted OpenAI-compatible image provider; one gateway `kind=image` alias handles generation and editing. It does not provide text, speech, video, or catalog import through this adapter.
+
+### Signatures
+
+`Adapter.GenerateImage(ctx, provider.Call, media.ImageRequest) (*media.ImageResult, error)` selects `POST {base}/v1/images/generations` or `POST {base}/v1/images/edits` using `ImageRequest.Edit`.
+
+### Contract
+
+- Configure an HTTP(S) Base URL (with or without a trailing `/v1`, no embedded credentials or query) and an account API key. Requests use `Authorization: Bearer <key>`; redirects are not followed. The upstream model comes from `Call.Model.Upstream`, not the public alias.
+- Forward `prompt`, `n` (1–4), optional `quality`, and `response_format` (`b64_json` default or `url`). Quality is a prompt hint in upstream Web mode; do not advertise quality enums, codec selection, background, or resolution.
+- `capabilities.size_mode="aspect_ratio"` and `capabilities.sizes` describe the available ratio choices. For generation JSON and edit JSON/multipart, accept a ratio in `aspect_ratio` or `size`; an explicit `aspect_ratio` wins. Preserve existing literal `size` values. The Demo's `size` mapping is `auto` → `auto`, `1:1` → `1024x1024`, `3:4` → `1024x1365`, `4:3` → `1365x1024`, `9:16` → `1088x1920`, `16:9` → `1920x1088`. The Web backend expresses these as structured `aspect_ratio` values and does not guarantee pixel dimensions. Do not expose `2:3` or `3:2` as exact Web ratios, because the backend rounds them.
+- Generation sends JSON. Edits send multipart `image` parts and optional `mask` if all references are byte inputs. If any image or mask is a URL, send JSON `images: [{"image_url":"…"}]` and optional `mask: {"image_url":"…"}`; represent any byte inputs as data URLs in the same ordered list. The gateway does not download client input URLs. Mask processing is delegated to the vendor.
+- Map `data[].b64_json` or `data[].url` to assets according to the requested encoding. Explicit URL results are upstream links and may not be reachable outside the upstream network.
+
+### Validation and Error Matrix
+
+| Condition | Result |
+|---|---|
+| Invalid count/format/aspect ratio, missing edit image, invalid reference | `ErrBadRequest` before a vendor call |
+| 401 / 403 | `ClassAuth` |
+| 402 / 429 with `insufficient_quota` | `ClassQuota` |
+| Other 429 | `ClassRateLimit`, honors `Retry-After` |
+| 400 content policy error | `ClassContent` |
+| Other input rejection (400 / 404 / 413 / 415 / 422) | `ClassInvalid` |
+| Ambiguous transport failure after send, 5xx, unusable success | Final `ClassUpstream`; do not submit another job |
+
+Vendor error text is not relayed because it can contain credentials or image request contents. Client cancellation is preserved.
+
+### Good / Base / Bad Cases
+
+- Good: a four-image request uses one upstream POST; a mixed URL/byte edit preserves reference order.
+- Base: generation with one prompt and no `response_format` returns `b64_json`.
+- Bad: an edit with no reference returns 400; a success with no assets is an upstream failure, not an empty 200.
+
+### Required Tests
+
+Assert paths, bearer auth, configured model, parameters, and result encoding in the adapter tests; verify edit order and masks, validation before POST, error classes, and final failure handling. The gateway integration test must cover both routes, the advertised edit support/count/ratio options, and send only mapped `size` upstream for ratio input in generation JSON, edit JSON, and edit multipart.
+
+### Wrong vs. Correct
+
+- Wrong: mix file and URL values under one multipart field; this vendor drains files before text values and can reorder references.
+- Correct: use repeated multipart parts for byte-only edits; use one ordered JSON array whenever at least one reference is a URL.
+
 ## Rules for adapters
 
 - Get HTTP clients from `Call` (`c.HTTP` for vendor calls, `c.Stream` for unbounded downloads, `c.Timeout` for generation deadlines); base URL via `c.BaseURL(def)` (account > provider > default).

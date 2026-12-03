@@ -70,7 +70,8 @@ function valueLabel(cap, kind, v) {
     const fmtSel = h('select');
     const imgs = h('input', { type: 'file', multiple: '', accept: 'image/*' });
     const capHint = h('div', { class: 'muted fs12' });
-    const sizeRow = h('div', { class: 'flex-1' }, field('尺寸', sizeSel));
+    const sizeField = field('尺寸', sizeSel);
+    const sizeRow = h('div', { class: 'flex-1' }, sizeField);
     const nRow = h('div', { class: 'flex-1' }, field('数量', nIn));
     const qualityRow = h('div', { class: 'flex-1' }, field('质量', qualitySel));
     const resolutionRow = h('div', { class: 'flex-1' }, field('分辨率', resolutionSel));
@@ -113,6 +114,7 @@ function valueLabel(cap, kind, v) {
       const m = models.find((x) => x.id === model.value);
       cap = (m && m.capabilities) || {};
       const defs = cap.defaults || {};
+      sizeField.querySelector('label').textContent = cap.size_mode === 'aspect_ratio' ? '宽高比' : '尺寸';
       fill(sizeSel, cap.sizes || [], 'size', defs.size);
       fill(qualitySel, cap.qualities || [], 'quality', defs.quality);
       fill(resolutionSel, cap.resolutions || [], 'resolution', defs.resolution);

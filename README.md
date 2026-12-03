@@ -188,6 +188,26 @@ curl -X PATCH http://localhost:8090/admin/accounts/<id> -H "Authorization: Beare
 - 模型：填注册的模型 id（如 `seedance-2.5`、`flux-pro`、`eleven-v3`），或直通名 `fal/<fal 端点>`
 - Canvas 按模型名猜测能力类型（名字含 video/tts/image 等关键词），不读取 `/v1/models` 的 `kind`；「从平台获取」导入时会自动补 `-video` / `-tts` / `-image` 后缀，识别不对时在 Canvas 渠道编辑里手动切换能力即可。
 
+### chatgpt2api 生图与改图
+
+在管理后台「平台」添加类型 `chatgpt2api`，Base URL 填部署地址（例如 `http://192.168.110.214:3002`），再为该平台添加上游 API Key。内网服务若无需代理，可将平台代理设为「直连」。然后在「模型」添加一个图片模型，模型 ID 和上游模型均可填 `gpt-image-2.6`；同一个模型用于生图和改图，不用分别注册。
+
+客户端用网关密钥调用，默认返回 `data[].b64_json`：
+
+```bash
+curl http://localhost:8090/v1/images/generations \
+  -H "Authorization: Bearer $GATEWAY_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"gpt-image-2.6","prompt":"白底上的红色圆形","n":1,"aspect_ratio":"16:9"}'
+
+curl http://localhost:8090/v1/images/edits \
+  -H "Authorization: Bearer $GATEWAY_KEY" \
+  -F 'model=gpt-image-2.6' -F 'prompt=把圆形改成蓝色' -F 'image=@input.png' -F 'aspect_ratio=9:16'
+```
+
+`GET /v1/models` 中 `capabilities.size_mode` 为 `aspect_ratio`，`capabilities.sizes` 列出 `auto`、`1:1`、`3:4`、`4:3`、`9:16`、`16:9`。生图和改图可传 `aspect_ratio`，也可把比例填在 `size` 中；同时传时以 `aspect_ratio` 为准。旧的 `size: "1920x1088"` 写法仍可用。网关按 Demo 的映射提交 `size`，例如 `16:9` 对应 `1920x1088`；Web 线路使用对应的宽高比，不保证输出固定像素尺寸。
+
+每次支持 `n=1–4`。改图也可用 JSON `images: [{"image_url":"https://…"}]`，或传 data URL；可选 `mask` 与参考图一起交由上游处理。显式指定 `response_format=url` 时，客户端需要能够访问返回的上游图片地址；跨网段调用建议保留默认的 Base64。
+
 ### 接口一览
 
 `/v1/*` 端点除 `sk-mg-*` 网关密钥外也接受 `ADMIN_TOKEN`（内置「试用」页面就是这么鉴权的）；客户端仍应使用 `sk-mg-*` 密钥。

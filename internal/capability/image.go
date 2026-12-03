@@ -3,6 +3,8 @@ package capability
 import (
 	"encoding/json"
 	"strings"
+
+	"ai-media-gateway/internal/provider/chatgpt2api/ratio"
 )
 
 // ImageSpec describes what an image model accepts. Fields a model cannot take
@@ -148,6 +150,13 @@ var imageOverrides = map[string]ImageSpec{
 		FirstImageIsSource: true,
 		// Docs: format defaults to webp when omitted.
 		Defaults: map[string]string{"format": "webp"},
+	},
+	"chatgpt2api": {
+		Sizes:        ratio.Options(),
+		SizeMode:     "aspect_ratio",
+		MaxN:         4,
+		SupportsEdit: true,
+		SupportsMask: true,
 	},
 	"openai": {
 		// OpenAI's own images API. NOTE: not yet re-verified against the
