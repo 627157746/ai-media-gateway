@@ -16,7 +16,7 @@
 | Method/Path | File | Notes |
 |---|---|---|
 | `GET /healthz` | server | no auth |
-| `GET /v1/models` | `images.go listModels` | `{"object":"list","data":[{"id","object":"model","owned_by":<provider id>,"kind"}]}` of enabled models on enabled providers |
+| `GET /v1/models` | `images.go listModels` | Returns `{"object":"list","data":[...]}` with enabled models on enabled providers and their capabilities. Optional `kind` filters by `image`, `video`, or `speech`. Unknown nonempty values return HTTP 400. |
 | `POST /v1/images/generations` | `images.go` | JSON only |
 | `POST /v1/images/edits` | `images.go` | JSON or multipart |
 | `POST /v1/videos` | `videos.go createVideo` | JSON or multipart → task object |

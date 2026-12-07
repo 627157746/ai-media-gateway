@@ -203,15 +203,21 @@ Pi 可将以下配置合并到 `~/.pi/agent/mcp.json`。把 URL 填成 Agent 能
 
 | 工具 | 必填参数 | 返回内容 |
 |---|---|---|
-| `list_models` | — | 已启用的模型、媒体类型和参数能力 |
+| `list_models` | — | 已启用的模型及其参数能力。可选 `kind` 按 `image`、`video` 或 `speech` 筛选 |
 | `list_voices` | `model` | 指定语音模型的音色和音色模式 |
-| `generate_image` | `model`, `prompt` | MCP 图片内容或图片 URL |
-| `edit_image` | `model`, `prompt`, `images` | MCP 图片内容或图片 URL。`images` 为 HTTP(S) URL 或 data URL 数组 |
+| `generate_image` | `model`, `prompt` | `data[]` 中的每张图片都返回 `url` |
+| `edit_image` | `model`, `prompt`, `images` | 同上。`images` 为 HTTP(S) URL 或 data URL 数组 |
 | `create_video` | `model`, `prompt` | 异步任务 ID 和当前状态。支持按模型能力传入首尾帧或参考素材 |
 | `get_video` | `id` | 任务状态。完成后通过相对路径 `download_path` 下载 |
 | `generate_speech` | `model`, `input` | MCP 音频内容 |
 
-先用 `list_models` 选模型，按返回的能力填写可选参数。视频提交后保存任务 ID，每隔 3–5 秒调用 `get_video`，直到任务进入 `completed`、`failed` 或 `cancelled`。下载时将 `download_path` 拼到网关的源地址，向该网关发送相同的 Bearer 密钥。MCP 支持 URL 和 data URL 参考素材，内联结果对应的网关响应体上限为 16 MiB。大文件上传和长音频下载可走原有 REST 接口。
+选模型时按任务传入类型，例如 `list_models({"kind":"video"})` 只返回视频模型。不传 `kind` 时返回全部已启用的模型。按返回的模型能力填写生成工具的可选参数。
+
+MCP 的工具说明会提示 Agent 把成品保存到当前项目，图片放在 `.medias/images/`，语音放在 `.medias/audio/`，视频放在 `.medias/videos/`。Agent 使用本地工具写入文件，核对成功后返回相对路径。用户指定保存位置时，以用户指定的路径为准。
+
+MCP 生图和改图统一返回 `structuredContent.data[].url`。`chatgpt2api` 等支持 URL 的平台直接返回图片地址。仅返回图片数据的平台会得到网关相对路径 `/mcp/images/{id}`，并标记 `requires_gateway_key: true`。使用网关地址和 Bearer 密钥下载这类原图，链接有效期为 15 分钟。
+
+视频提交后保存任务 ID，每隔 3–5 秒调用 `get_video`，直到任务进入 `completed`、`failed` 或 `cancelled`。下载时将 `download_path` 拼到网关的源地址，向该网关发送相同的 Bearer 密钥。MCP 支持 URL 和 data URL 参考素材，内联结果对应的网关响应体上限为 16 MiB。大文件上传和长音频下载可走原有 REST 接口。
 
 ### chatgpt2api 生图与改图
 

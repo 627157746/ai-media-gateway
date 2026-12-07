@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -124,13 +125,19 @@ func callVideo(ctx context.Context, api http.Handler, method, path string, args 
 	return jsonResult(out)
 }
 
-func callImage(ctx context.Context, api http.Handler, path string, args any) (*mcp.CallToolResult, error) {
+type imageItem struct {
+	URL                string `json:"url"`
+	RequiresGatewayKey bool   `json:"requires_gateway_key,omitempty"`
+}
+
+func callImage(ctx context.Context, api http.Handler, path string, args any, cache *imageCache) (*mcp.CallToolResult, error) {
 	res, err := call(ctx, api, http.MethodPost, path, args)
 	if err != nil {
 		return nil, err
 	}
 	var out struct {
-		Data []struct {
+		Created int64 `json:"created"`
+		Data    []struct {
 			URL string `json:"url"`
 			B64 []byte `json:"b64_json"`
 		} `json:"data"`
@@ -138,22 +145,36 @@ func callImage(ctx context.Context, api http.Handler, path string, args any) (*m
 	if err := json.Unmarshal(res.body.Bytes(), &out); err != nil || len(out.Data) == 0 {
 		return nil, errors.New("media gateway returned an invalid image result")
 	}
-	result := &mcp.CallToolResult{}
-	for _, img := range out.Data {
+	items := make([]imageItem, len(out.Data))
+	var pending []cachedImage
+	var cachedIndices []int
+	for i, img := range out.Data {
 		switch {
+		case img.URL != "":
+			u, err := url.Parse(img.URL)
+			if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+				return nil, errors.New("media gateway returned an invalid image URL")
+			}
+			items[i] = imageItem{URL: img.URL}
 		case len(img.B64) > 0:
 			mimeType := http.DetectContentType(img.B64)
 			if !strings.HasPrefix(mimeType, "image/") {
 				return nil, errors.New("media gateway returned unrecognized image data")
 			}
-			result.Content = append(result.Content, &mcp.ImageContent{Data: img.B64, MIMEType: mimeType})
-		case img.URL != "":
-			result.Content = append(result.Content, &mcp.TextContent{Text: img.URL})
+			pending = append(pending, cachedImage{data: img.B64, mimeType: mimeType})
+			cachedIndices = append(cachedIndices, i)
 		default:
 			return nil, errors.New("media gateway returned an empty image")
 		}
 	}
-	return result, nil
+	paths, err := cache.put(pending, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	for i, path := range paths {
+		items[cachedIndices[i]] = imageItem{URL: path, RequiresGatewayKey: true}
+	}
+	return jsonResult(map[string]any{"created": out.Created, "data": items})
 }
 
 func callSpeech(ctx context.Context, api http.Handler, in speechInput) (*mcp.CallToolResult, error) {

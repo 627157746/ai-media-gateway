@@ -11,42 +11,55 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// New 创建无状态 Streamable HTTP 服务，调用限定的媒体接口。
+const imageSaveInstructions = " Each image has a url. Download absolute URLs directly. Resolve relative URLs against the gateway origin and send the gateway key to that origin only. Save the original to .medias/images/ under the current project unless the user specifies a different path. Report the saved relative path."
+
+// New 创建无状态 Streamable HTTP 服务和图片下载路由。
 func New(api http.Handler, maxBodyBytes int64) http.Handler {
+	images := &imageCache{images: make(map[string]cachedImage)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "ai-media-gateway", Version: "1.0.0"}, &mcp.ServerOptions{
-		Instructions: "Call list_models first and use a model ID and parameters supported by its capabilities. For speech, list_voices shows the voice mode and available voices. For video, keep the task ID and poll get_video every 3–5 seconds until a terminal status.",
+		Instructions: "Call list_models with the relevant kind (image, video, or speech) and use a model ID and parameters supported by its capabilities. For speech, list_voices shows available voices and the voice mode. For video, keep the task ID and poll get_video every 3–5 seconds until a terminal status. Save successful media outputs under the current project unless the user specifies a different path. Use .medias/images/ for images, .medias/audio/ for speech, and .medias/videos/ for video. Verify the file was saved and report its project-relative path using forward slashes.",
 	})
-	addTool(s, "list_models", "List enabled media models with their kind and supported parameters.", true,
-		func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
-			return callJSON(ctx, api, http.MethodGet, "/v1/models", nil)
+	addTool(s, "list_models", "List enabled media models and their supported parameters. Filter by kind when you know which media you need.", true,
+		func(ctx context.Context, in modelListInput) (*mcp.CallToolResult, error) {
+			path := "/v1/models"
+			if in.Kind != "" {
+				path += "?" + url.Values{"kind": {in.Kind}}.Encode()
+			}
+			return callJSON(ctx, api, http.MethodGet, path, nil)
 		})
 	addTool(s, "list_voices", "List available voices and the voice mode for a speech model.", true,
 		func(ctx context.Context, in voiceInput) (*mcp.CallToolResult, error) {
 			return callJSON(ctx, api, http.MethodGet, "/v1/audio/voices?"+url.Values{"model": {in.Model}}.Encode(), nil)
 		})
-	addTool(s, "generate_image", "Generate images from a prompt. Returns image content or image URLs.", false,
+	addTool(s, "generate_image", "Generate images from a prompt."+imageSaveInstructions, false,
 		func(ctx context.Context, in imageInput) (*mcp.CallToolResult, error) {
-			return callImage(ctx, api, "/v1/images/generations", in)
+			return callImage(ctx, api, "/v1/images/generations", struct {
+				imageInput
+				ResponseFormat string `json:"response_format"`
+			}{in, "url"}, images)
 		})
-	addTool(s, "edit_image", "Edit images supplied as HTTP(S) URLs or data URLs. Returns image content or image URLs.", false,
+	addTool(s, "edit_image", "Edit images supplied as HTTP(S) URLs or data URLs."+imageSaveInstructions, false,
 		func(ctx context.Context, in editInput) (*mcp.CallToolResult, error) {
 			if len(in.Images) == 0 {
 				return nil, errors.New("images must contain at least one image")
 			}
-			return callImage(ctx, api, "/v1/images/edits", in)
+			return callImage(ctx, api, "/v1/images/edits", struct {
+				editInput
+				ResponseFormat string `json:"response_format"`
+			}{in, "url"}, images)
 		})
-	addTool(s, "create_video", "Submit a video generation job and return its task ID and current status.", false,
+	addTool(s, "create_video", "Submit a video generation job and return its task ID. Poll get_video for the result and save the completed video to .medias/videos/ under the current project unless the user specifies a different path.", false,
 		func(ctx context.Context, in videoInput) (*mcp.CallToolResult, error) {
 			return callVideo(ctx, api, http.MethodPost, "/v1/videos", in)
 		})
-	addTool(s, "get_video", "Get a video task's status. On completion, download_path is relative to the gateway origin; use the gateway key to download it.", true,
+	addTool(s, "get_video", "Get a video task's status. On completion, download the download_path relative to the gateway origin with the gateway key. Save to .medias/videos/ under the current project unless the user specifies a different path. Report the saved relative path.", true,
 		func(ctx context.Context, in taskInput) (*mcp.CallToolResult, error) {
 			if in.ID == "" || in.ID == "." || in.ID == ".." || strings.ContainsAny(in.ID, `/\`) {
 				return nil, errors.New("invalid video task ID")
 			}
 			return callVideo(ctx, api, http.MethodGet, "/v1/videos/"+url.PathEscape(in.ID), nil)
 		})
-	addTool(s, "generate_speech", "Synthesize speech and return audio content. Use the speech model's supported voice mode and format.", false,
+	addTool(s, "generate_speech", "Synthesize speech. Use the model's supported voice mode and format. Decode the returned audio content and save it by its actual MIME type to .medias/audio/ under the current project unless the user specifies a different path. Report the saved relative path.", false,
 		func(ctx context.Context, in speechInput) (*mcp.CallToolResult, error) {
 			return callSpeech(ctx, api, in)
 		})
@@ -57,7 +70,10 @@ func New(api http.Handler, maxBodyBytes int64) http.Handler {
 		MaxRequestBodyBytes:          maxBodyBytes,
 		PropagateRequestCancellation: true,
 	})
-	return http.NewCrossOriginProtection().Handler(h)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", http.NewCrossOriginProtection().Handler(h))
+	mux.HandleFunc(ImageDownloadRoute, images.serve)
+	return mux
 }
 
 func addTool[In any](s *mcp.Server, name, description string, readOnly bool, call func(context.Context, In) (*mcp.CallToolResult, error)) {
@@ -68,6 +84,10 @@ func addTool[In any](s *mcp.Server, name, description string, readOnly bool, cal
 		result, err := call(ctx, in)
 		return result, nil, err
 	})
+}
+
+type modelListInput struct {
+	Kind string `json:"kind,omitempty" jsonschema:"Filter by media kind: image, video, or speech. Omit to list all kinds."`
 }
 
 type voiceInput struct {

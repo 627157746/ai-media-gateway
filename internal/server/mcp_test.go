@@ -5,9 +5,14 @@ package server_test
 // 但 /v1 由 mcpFakeAPI 代替，不接触任何真实网关、密钥或厂商上游。
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,9 +31,38 @@ import (
 	"ai-media-gateway/internal/store"
 )
 
-// mcpPNG 是带 PNG 签名的极小字节串：足以让 http.DetectContentType 判成 image/png。
-func mcpPNG() []byte {
-	return append([]byte("\x89PNG\r\n\x1a\n"), 0x00, 0x01, 0x02, 0x03)
+// mcpImageBytes 生成可直接解码的真实图片字节，用于填充 fake /v1 的 b64_json。
+func mcpImageBytes(t *testing.T, mimeType string) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: 0x33, G: 0x66, B: 0x99, A: 0xff})
+	var buf bytes.Buffer
+	var err error
+	switch mimeType {
+	case "image/png":
+		err = png.Encode(&buf, img)
+	case "image/jpeg":
+		err = jpeg.Encode(&buf, img, nil)
+	default:
+		t.Fatalf("测试不支持的图片类型 %q", mimeType)
+	}
+	if err != nil {
+		t.Fatalf("编码测试图片 %s 失败: %v", mimeType, err)
+	}
+	return buf.Bytes()
+}
+
+// mcpB64 把图片字节编码成 REST 响应里的 b64_json。
+func mcpB64(data []byte) string { return base64.StdEncoding.EncodeToString(data) }
+
+// mcpImageREST 构造真实 REST 图片响应体：data[] 里混用 b64_json 与 url，
+// 由 MCP 层统一改写成 url（Base64 走短时缓存下载地址）。
+func mcpImageREST(items ...map[string]any) map[string]any {
+	data := make([]any, 0, len(items))
+	for _, it := range items {
+		data = append(data, it)
+	}
+	return map[string]any{"created": 1, "data": data}
 }
 
 // mcpFakeCall 记录 fake /v1 收到的一次调用，用于断言 MCP 工具的转发细节。
@@ -43,19 +77,31 @@ type mcpFakeCall struct {
 type mcpFakeAPI struct {
 	mu    sync.Mutex
 	calls []mcpFakeCall
+	// png / jpg 是测试用的真实图片字节，保证 MCP 层能按内容识别类型。
+	png []byte
+	jpg []byte
 }
 
 func (f *mcpFakeAPI) handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
 		f.record(r)
-		mcpWriteJSON(w, http.StatusOK, map[string]any{
-			"object": "list",
-			"data": []any{
-				map[string]any{"id": "img-b64", "object": "model", "kind": "image", "owned_by": "p1"},
-				map[string]any{"id": "tts-ok", "object": "model", "kind": "speech", "owned_by": "p1"},
-			},
-		})
+		data := []any{
+			map[string]any{"id": "img-b64", "object": "model", "kind": "image", "owned_by": "p1"},
+			map[string]any{"id": "tts-ok", "object": "model", "kind": "speech", "owned_by": "p1"},
+		}
+		// 支持 list_models 的 kind 过滤，未知 kind 视为空结果。
+		if kind := r.URL.Query().Get("kind"); kind != "" {
+			filtered := []any{}
+			for _, item := range data {
+				m, _ := item.(map[string]any)
+				if m["kind"] == kind {
+					filtered = append(filtered, item)
+				}
+			}
+			data = filtered
+		}
+		mcpWriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 	})
 	m.HandleFunc("GET /v1/audio/voices", func(w http.ResponseWriter, r *http.Request) {
 		f.record(r)
@@ -126,25 +172,35 @@ func (f *mcpFakeAPI) handler() http.Handler {
 	return m
 }
 
+// images 是 fake /v1 的图片端点，按真实 REST 形状返回 data[].b64_json / data[].url。
+// img-b64 模拟 Muse 类模型：即使被要求 response_format=url 也只回内联 Base64，
+// 由 MCP 层转成短时缓存的 /mcp/images/ 下载地址。
 func (f *mcpFakeAPI) images(w http.ResponseWriter, r *http.Request) {
 	body := f.record(r)
 	switch model := mcpStr(body["model"]); model {
 	case "img-b64":
-		mcpWriteJSON(w, http.StatusOK, map[string]any{
-			"created": 1,
-			"data":    []any{map[string]any{"b64_json": base64.StdEncoding.EncodeToString(mcpPNG())}},
-		})
+		mcpWriteJSON(w, http.StatusOK, mcpImageREST(map[string]any{"b64_json": mcpB64(f.png)}))
 	case "img-url":
-		mcpWriteJSON(w, http.StatusOK, map[string]any{
-			"created": 1,
-			"data":    []any{map[string]any{"url": "https://cdn.example.com/out.png"}},
-		})
+		mcpWriteJSON(w, http.StatusOK, mcpImageREST(map[string]any{"url": mcpTestImageURL}))
+	case "img-multi":
+		mcpWriteJSON(w, http.StatusOK, mcpImageREST(
+			map[string]any{"b64_json": mcpB64(f.jpg)},
+			map[string]any{"url": mcpTestImageURL},
+		))
+	case "img-multi-url-first":
+		mcpWriteJSON(w, http.StatusOK, mcpImageREST(
+			map[string]any{"url": mcpTestImageURL},
+			map[string]any{"b64_json": mcpB64(f.jpg)},
+		))
+	case "img-bad-url":
+		// 上游给出不能对外使用的地址（非 http/https）：MCP 层直接报错。
+		mcpWriteJSON(w, http.StatusOK, mcpImageREST(map[string]any{"url": "ftp://cdn.example.com/out.png"}))
 	case "img-not-image":
-		mcpWriteJSON(w, http.StatusOK, map[string]any{
-			"data": []any{map[string]any{"b64_json": base64.StdEncoding.EncodeToString([]byte("plain text"))}},
-		})
+		// REST 层照常返回，MCP 转换时识别内容类型失败，转成工具错误。
+		mcpWriteJSON(w, http.StatusOK, mcpImageREST(map[string]any{"b64_json": mcpB64([]byte("not an image"))}))
 	case "img-empty":
-		mcpWriteJSON(w, http.StatusOK, map[string]any{"data": []any{}})
+		// 上游没有返回任何图片：data 为空数组，由 MCP 转换层报错。
+		mcpWriteJSON(w, http.StatusOK, mcpImageREST())
 	case "img-missing":
 		mcpWriteJSON(w, http.StatusNotFound, map[string]any{
 			"error": map[string]any{"message": "model not found: " + model, "type": "invalid_request_error", "code": "model_not_found"},
@@ -200,6 +256,9 @@ func (f *mcpFakeAPI) last(t *testing.T) mcpFakeCall {
 	return f.calls[len(f.calls)-1]
 }
 
+// mcpTestImageURL 是 fake /v1 返回的 url 型图片结果。
+const mcpTestImageURL = "https://cdn.example.com/out.png"
+
 func mcpWriteJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -242,7 +301,7 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := &mcpFakeAPI{}
+	api := &mcpFakeAPI{png: mcpImageBytes(t, "image/png"), jpg: mcpImageBytes(t, "image/jpeg")}
 	f := &mcpFixture{t: t, st: st, api: api, key: key}
 	f.srv = server.New(server.Deps{
 		Config: config.Config{AdminToken: "adm-token", MaxBodyBytes: 4 << 20, CORSOrigins: []string{"*"}},
@@ -390,6 +449,18 @@ func TestMCPHandshakeAndToolDiscovery(t *testing.T) {
 		t.Fatalf("工具列表 = %v，期望 %v", names, want)
 	}
 
+	for name, directory := range map[string]string{
+		"generate_image":  ".medias/images/",
+		"edit_image":      ".medias/images/",
+		"generate_speech": ".medias/audio/",
+		"create_video":    ".medias/videos/",
+		"get_video":       ".medias/videos/",
+	} {
+		if !strings.Contains(tools[name].Description, directory) || !strings.Contains(init.Instructions, directory) {
+			t.Fatalf("%s 缺少本地保存目录 %q", name, directory)
+		}
+	}
+
 	// 只读工具必须声明 readOnlyHint，生成类工具不能声明。
 	for name, readOnly := range map[string]bool{
 		"list_models": true, "list_voices": true, "get_video": true,
@@ -419,6 +490,11 @@ func TestMCPHandshakeAndToolDiscovery(t *testing.T) {
 		var must []string
 		switch name {
 		case "list_models":
+			props, _ := schema["properties"].(map[string]any)
+			kind, _ := props["kind"].(map[string]any)
+			if kind["type"] != "string" {
+				t.Fatalf("list_models kind schema = %v", kind)
+			}
 		case "list_voices":
 			must = []string{"model"}
 		case "get_video":
@@ -501,71 +577,257 @@ func TestMCPListToolsPassthrough(t *testing.T) {
 	}
 }
 
-// TestMCPGenerateImage 覆盖图片直返（MCP image）与 URL 降级（文本）。
+// mcpCachedURLPrefix 是 MCP 层为内联 Base64 图片生成的缓存下载地址前缀。
+const mcpCachedURLPrefix = "/mcp/images/"
+
+// mcpImageWant 描述一条期望的图片结果：url 为 mcpCachedURLPrefix 时表示
+// 任意一个缓存下载地址（并要求 requires_gateway_key=true），否则按原样比对。
+type mcpImageWant struct {
+	URL    string
+	Cached bool
+}
+
+// mcpRequireImageData 断言图片工具统一返回 URL：structuredContent 是
+// {created, data:[{url}]}，content 是同一份 JSON 的文本，不再内嵌 Base64。
+// 返回 structuredContent 里的真实 url 列表，便于后续下载校验。
+func mcpRequireImageData(t *testing.T, res *mcp.CallToolResult, want ...mcpImageWant) []string {
+	t.Helper()
+	got := mcpStructured(t, res)
+	if got["created"] == nil {
+		t.Fatalf("structuredContent 缺少 created: %v", got)
+	}
+	data, _ := got["data"].([]any)
+	if len(data) != len(want) {
+		t.Fatalf("data 条目数 = %d，期望 %d: %s", len(data), len(want), mcpMustJSON(t, got))
+	}
+	urls := make([]string, 0, len(want))
+	for i, w := range want {
+		item, ok := data[i].(map[string]any)
+		if !ok {
+			t.Fatalf("第 %d 条 data 不是对象: %v", i, data[i])
+		}
+		u, _ := item["url"].(string)
+		if _, ok := item["b64_json"]; ok {
+			t.Fatalf("第 %d 条不应携带 b64_json: %v", i, item)
+		}
+		if w.Cached {
+			if !strings.HasPrefix(u, mcpCachedURLPrefix) {
+				t.Fatalf("第 %d 条 url = %q，期望 %s 开头", i, u, mcpCachedURLPrefix)
+			}
+			if item["requires_gateway_key"] != true || len(item) != 2 {
+				t.Fatalf("第 %d 条应为网关密钥下载项: %v", i, item)
+			}
+		} else {
+			if u != w.URL {
+				t.Fatalf("第 %d 条 url = %q，期望原样 %q", i, u, w.URL)
+			}
+			if _, ok := item["requires_gateway_key"]; ok || len(item) != 1 {
+				t.Fatalf("第 %d 条应为原样 URL 项: %v", i, item)
+			}
+		}
+		urls = append(urls, u)
+	}
+
+	// content 只有一条文本，内容是同一份 JSON，不发 Base64。
+	if len(res.Content) != 1 {
+		t.Fatalf("content 条目数 = %d，期望 1", len(res.Content))
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("content 类型 = %T，期望 text", res.Content[0])
+	}
+	if strings.Contains(tc.Text, "b64_json") {
+		t.Fatalf("content 不应包含 Base64: %s", tc.Text)
+	}
+	var fromText map[string]any
+	if err := json.Unmarshal([]byte(tc.Text), &fromText); err != nil {
+		t.Fatalf("content 不是 JSON: %v (%s)", err, tc.Text)
+	}
+	if mcpMustJSON(t, fromText) != mcpMustJSON(t, got) {
+		t.Fatalf("content 与 structuredContent 不一致: %s vs %s", tc.Text, mcpMustJSON(t, got))
+	}
+	return urls
+}
+
+// download 用给定密钥通过真实 HTTP 栈下载 MCP 返回的相对路径。
+func (f *mcpFixture) download(t *testing.T, path, token string) (int, http.Header, []byte) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	f.srv.ServeHTTP(rec, req)
+	return rec.Code, rec.Header(), rec.Body.Bytes()
+}
+
+// requireCachedImage 断言缓存地址能凭同一网关密钥下载到原始图片字节。
+func (f *mcpFixture) requireCachedImage(t *testing.T, path string, want []byte, wantMIME string) {
+	t.Helper()
+	if code, _, _ := f.download(t, path, ""); code != http.StatusUnauthorized {
+		t.Fatalf("无密钥下载 %s 状态码 = %d，期望 401", path, code)
+	}
+	code, header, body := f.download(t, path, f.key)
+	if code != http.StatusOK {
+		t.Fatalf("下载 %s 状态码 = %d，期望 200", path, code)
+	}
+	if ct := header.Get("Content-Type"); ct != wantMIME {
+		t.Fatalf("下载 %s Content-Type = %q，期望 %q", path, ct, wantMIME)
+	}
+	if !bytes.Equal(body, want) {
+		t.Fatalf("下载 %s 的字节与上游图片不一致: %d vs %d", path, len(body), len(want))
+	}
+}
+
+func mcpMustJSON(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("JSON 编码失败: %v", err)
+	}
+	return string(raw)
+}
+
+// mcpRequireImageRequest 断言图片工具转发给 REST 的请求体：必须显式要求 url 结果。
+func mcpRequireImageRequest(t *testing.T, call mcpFakeCall, path, model string) {
+	t.Helper()
+	if call.Method != http.MethodPost || call.Path != path {
+		t.Fatalf("上游调用 = %+v", call)
+	}
+	if mcpStr(call.Body["model"]) != model {
+		t.Fatalf("上游 model = %v，期望 %q", call.Body["model"], model)
+	}
+	if mcpStr(call.Body["response_format"]) != "url" {
+		t.Fatalf("上游 response_format = %v，期望 url", call.Body["response_format"])
+	}
+}
+
+// TestMCPGenerateImage 覆盖生图：上游只回 Base64 时转成网关缓存下载地址，
+// 原生 URL 原样透传，混合结果保持 data[] 顺序。
 func TestMCPGenerateImage(t *testing.T) {
 	f := newMCPFixture(t)
 	f.connect()
 
+	// Muse 类模型忽略 response_format，只回 b64_json：改由 /mcp/images/ 提供下载。
 	res := f.callTool("generate_image", map[string]any{
 		"model": "img-b64", "prompt": "一只橘猫", "size": "1024x1024",
 	})
 	mcpRequireOK(t, res)
-	if len(res.Content) != 1 {
-		t.Fatalf("content 条目数 = %d", len(res.Content))
-	}
-	img, ok := res.Content[0].(*mcp.ImageContent)
-	if !ok {
-		t.Fatalf("content 类型 = %T，期望 image", res.Content[0])
-	}
-	if img.MIMEType != "image/png" {
-		t.Fatalf("mimeType = %q", img.MIMEType)
-	}
-	if string(img.Data) != string(mcpPNG()) {
-		t.Fatalf("图片字节 = %v", img.Data)
-	}
+	urls := mcpRequireImageData(t, res, mcpImageWant{Cached: true})
 	call := f.api.last(t)
-	if call.Method != http.MethodPost || call.Path != "/v1/images/generations" {
-		t.Fatalf("上游调用 = %+v", call)
-	}
-	if mcpStr(call.Body["model"]) != "img-b64" || mcpStr(call.Body["prompt"]) != "一只橘猫" || mcpStr(call.Body["size"]) != "1024x1024" {
+	mcpRequireImageRequest(t, call, "/v1/images/generations", "img-b64")
+	if mcpStr(call.Body["prompt"]) != "一只橘猫" || mcpStr(call.Body["size"]) != "1024x1024" {
 		t.Fatalf("上游请求体 = %v", call.Body)
 	}
+	// 缓存地址通过真实 HTTP 鉴权下载到与上游完全一致的 PNG。
+	f.requireCachedImage(t, urls[0], f.api.png, "image/png")
 
-	// URL 形态：没有 b64 时把链接作为文本内容返回。
+	// 原生 https URL：原样透传，不加 requires_gateway_key。
 	res = f.callTool("generate_image", map[string]any{"model": "img-url", "prompt": "p"})
 	mcpRequireOK(t, res)
-	if text := mcpText(t, res); text != "https://cdn.example.com/out.png" {
-		t.Fatalf("URL 文本内容 = %q", text)
-	}
-	if len(res.Content) != 1 {
-		t.Fatalf("URL 形态 content 条目数 = %d", len(res.Content))
-	}
-	if _, ok := res.Content[0].(*mcp.TextContent); !ok {
-		t.Fatalf("URL 形态 content 类型 = %T", res.Content[0])
+	mcpRequireImageData(t, res, mcpImageWant{URL: mcpTestImageURL})
+	mcpRequireImageRequest(t, f.api.last(t), "/v1/images/generations", "img-url")
+
+	// 混合结果（Base64 在前）：顺序与 REST data[] 一致。
+	res = f.callTool("generate_image", map[string]any{"model": "img-multi", "prompt": "p"})
+	mcpRequireOK(t, res)
+	urls = mcpRequireImageData(t, res, mcpImageWant{Cached: true}, mcpImageWant{URL: mcpTestImageURL})
+	f.requireCachedImage(t, urls[0], f.api.jpg, "image/jpeg")
+
+	// 混合结果（URL 在前）：证明缓存与透传都按原位回填。
+	res = f.callTool("generate_image", map[string]any{"model": "img-multi-url-first", "prompt": "p"})
+	mcpRequireOK(t, res)
+	urls = mcpRequireImageData(t, res, mcpImageWant{URL: mcpTestImageURL}, mcpImageWant{Cached: true})
+	f.requireCachedImage(t, urls[1], f.api.jpg, "image/jpeg")
+
+	// 两次缓存的地址互不相同，避免同一 id 复用。
+	first := mcpRequireImageData(t, f.callTool("generate_image", map[string]any{"model": "img-b64", "prompt": "p"}), mcpImageWant{Cached: true})
+	if first[0] == urls[1] {
+		t.Fatalf("缓存地址重复使用: %s", first[0])
 	}
 }
 
-// TestMCPEditImage 覆盖 edit_image 的 images 字符串数组转发。
+// TestMCPEditImage 覆盖改图：images 原样转发，结果同样统一为 URL。
 func TestMCPEditImage(t *testing.T) {
 	f := newMCPFixture(t)
 	f.connect()
 
 	images := []any{"data:image/png;base64,QUJD", "https://cdn.example.com/in.png"}
 	res := f.callTool("edit_image", map[string]any{
-		"model": "img-b64", "prompt": "换成夜景", "images": images,
+		"model": "img-multi", "prompt": "换成夜景", "images": images,
 	})
 	mcpRequireOK(t, res)
-	img, ok := res.Content[0].(*mcp.ImageContent)
-	if !ok || img.MIMEType != "image/png" {
-		t.Fatalf("编辑结果 = %+v", res.Content)
-	}
+	urls := mcpRequireImageData(t, res, mcpImageWant{Cached: true}, mcpImageWant{URL: mcpTestImageURL})
 	call := f.api.last(t)
-	if call.Path != "/v1/images/edits" {
-		t.Fatalf("上游调用 = %+v", call)
-	}
+	mcpRequireImageRequest(t, call, "/v1/images/edits", "img-multi")
 	got, _ := call.Body["images"].([]any)
 	if len(got) != 2 || got[0] != images[0] || got[1] != images[1] {
 		t.Fatalf("images 转发 = %v", call.Body["images"])
+	}
+	f.requireCachedImage(t, urls[0], f.api.jpg, "image/jpeg")
+
+	// 改图也接受纯 Base64 结果：同样转成可下载地址。
+	res = f.callTool("edit_image", map[string]any{
+		"model": "img-b64", "prompt": "p", "images": []any{"data:image/png;base64,QUJD"},
+	})
+	mcpRequireOK(t, res)
+	urls = mcpRequireImageData(t, res, mcpImageWant{Cached: true})
+	mcpRequireImageRequest(t, f.api.last(t), "/v1/images/edits", "img-b64")
+	f.requireCachedImage(t, urls[0], f.api.png, "image/png")
+}
+
+// TestMCPListModelsByKind 覆盖 list_models 的 kind 筛选与非法 kind 报错。
+func TestMCPListModelsByKind(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	if err := e.st.CreateProvider(ctx, &store.Provider{ID: "p1", Type: "t", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []*store.Model{
+		{ID: "img", ProviderID: "p1", Kind: "image", Upstream: "u", Enabled: true},
+		{ID: "voice", ProviderID: "p1", Kind: "speech", Upstream: "u", Enabled: true},
+		{ID: "video-off", ProviderID: "p1", Kind: "video", Upstream: "u", Enabled: false},
+	} {
+		if err := e.st.CreateModel(ctx, model); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hs := httptest.NewServer(e.srv)
+	t.Cleanup(hs.Close)
+	f := &mcpFixture{t: t, key: e.key, hs: hs}
+	f.connect()
+
+	for _, tc := range []struct {
+		kind string
+		ids  []string
+	}{
+		{kind: "", ids: []string{"img", "voice"}},
+		{kind: "image", ids: []string{"img"}},
+		{kind: "speech", ids: []string{"voice"}},
+		{kind: "video", ids: []string{}},
+	} {
+		args := map[string]any{}
+		if tc.kind != "" {
+			args["kind"] = tc.kind
+		}
+		res := f.callTool("list_models", args)
+		mcpRequireOK(t, res)
+		out := mcpStructured(t, res)
+		data, ok := out["data"].([]any)
+		if !ok || len(data) != len(tc.ids) {
+			t.Fatalf("kind=%q: 模型列表 = %v，期望 ID %v", tc.kind, out, tc.ids)
+		}
+		for i, item := range data {
+			model, ok := item.(map[string]any)
+			if !ok || model["id"] != tc.ids[i] || model["capabilities"] == nil {
+				t.Fatalf("kind=%q: 模型条目 = %v", tc.kind, item)
+			}
+		}
+	}
+
+	res := f.callTool("list_models", map[string]any{"kind": "audio"})
+	if !res.IsError || !strings.Contains(mcpText(t, res), "kind must be image, video, or speech") {
+		t.Fatalf("非法 kind 的返回值 = %+v", res)
 	}
 }
 
@@ -704,6 +966,7 @@ func TestMCPToolFailures(t *testing.T) {
 		mcpRequireError(t, res, "upstream_auth: bad key", "502")
 	})
 
+	// 空结果与非法图片由 MCP 转换层判定，REST 层本身仍是 200。
 	t.Run("图片结果为空", func(t *testing.T) {
 		res := f.callTool("generate_image", map[string]any{"model": "img-empty", "prompt": "p"})
 		mcpRequireError(t, res, "invalid image result")
@@ -712,6 +975,19 @@ func TestMCPToolFailures(t *testing.T) {
 	t.Run("图片数据不是图片", func(t *testing.T) {
 		res := f.callTool("generate_image", map[string]any{"model": "img-not-image", "prompt": "p"})
 		mcpRequireError(t, res, "unrecognized image data")
+	})
+
+	// 不能对外使用的上游地址（非 http/https）直接报错，不落地成缓存地址。
+	t.Run("图片 URL 非法", func(t *testing.T) {
+		res := f.callTool("generate_image", map[string]any{"model": "img-bad-url", "prompt": "p"})
+		mcpRequireError(t, res, "invalid image URL")
+	})
+
+	// 缓存地址本身也受网关鉴权保护：伪造 id 一律 404。
+	t.Run("缓存图片 id 不存在", func(t *testing.T) {
+		if code, _, _ := f.download(t, mcpCachedURLPrefix+"not-a-real-id", f.key); code != http.StatusNotFound {
+			t.Fatalf("未知图片 id 状态码 = %d，期望 404", code)
+		}
 	})
 
 	t.Run("音频类型不对", func(t *testing.T) {
@@ -852,12 +1128,22 @@ func TestMCPRequestLogReuse(t *testing.T) {
 		t.Fatalf("生成日志 status = %d", logs[0].Status)
 	}
 
+	// 图片工具把 REST b64_json 转成缓存下载地址，同样只算一次生成日志。
+	mcpRequireOK(t, f.callTool("edit_image", map[string]any{"model": "img-b64", "prompt": "p", "images": []any{"data:image/png;base64,QUJD"}}))
+	logs, err = f.st.ListRequestLogs(context.Background(), "", time.Time{}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 2 || logs[0].Endpoint != "POST /v1/images/edits" {
+		t.Fatalf("改图调用未写入生成日志: %+v", logs)
+	}
+
 	mcpRequireOK(t, f.callTool("generate_speech", map[string]any{"model": "tts-ok", "input": "hi"}))
 	logs, err = f.st.ListRequestLogs(context.Background(), "", time.Time{}, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 2 || logs[0].Endpoint != "POST /v1/audio/speech" {
+	if len(logs) != 3 || logs[0].Endpoint != "POST /v1/audio/speech" {
 		t.Fatalf("语音调用未写入生成日志: %+v", logs)
 	}
 }

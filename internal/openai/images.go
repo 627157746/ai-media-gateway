@@ -232,6 +232,11 @@ func (h *handler) fetchB64(r *http.Request, u string, client *http.Client) (stri
 
 // listModels implements GET /v1/models.
 func (h *handler) listModels(w http.ResponseWriter, r *http.Request) {
+	kind := media.Kind(r.URL.Query().Get("kind"))
+	if kind != "" && !kind.Valid() {
+		httpx.Fail(w, r, bad("kind must be image, video, or speech"))
+		return
+	}
 	models, err := h.st.ListModels(r.Context(), "")
 	if err != nil {
 		httpx.Fail(w, r, err)
@@ -239,7 +244,7 @@ func (h *handler) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	data := []map[string]any{}
 	for _, m := range models {
-		if !m.Enabled {
+		if !m.Enabled || (kind != "" && m.Kind != kind) {
 			continue
 		}
 		prov, err := h.st.GetProvider(r.Context(), m.ProviderID)

@@ -29,7 +29,9 @@ func New(d Deps) http.Handler {
 		root.Handle("/v1/", gatewayAuth(d.Store, d.Config.AdminToken, d.OpenAI))
 		// MCP 已在外层完成鉴权，内部直接复用媒体路由和生成日志。
 		api := recoverer(requestLog(d.Store, d.OpenAI))
-		root.Handle("/mcp", gatewayAuth(d.Store, "", mcpserver.New(api, d.Config.MaxBodyBytes)))
+		mediaMCP := gatewayAuth(d.Store, "", mcpserver.New(api, d.Config.MaxBodyBytes))
+		root.Handle("/mcp", mediaMCP)
+		root.Handle(mcpserver.ImageDownloadRoute, mediaMCP)
 	}
 	if d.Admin != nil {
 		root.Handle("/admin/", adminAuth(d.Config.AdminToken, d.Admin))
