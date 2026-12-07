@@ -21,6 +21,7 @@ ai-media-gateway/
 │   ├── accounts/                # pool.go (failover), resolve.go (model resolution)
 │   ├── httpx/httpx.go           # OpenAI-shaped errors, WriteJSON, request-log ctx
 │   ├── openai/*.go              # /v1 media endpoint handlers
+│   ├── mcpserver/*.go           # /mcp tool schemas and /v1 result conversion
 │   ├── server/*.go              # mux, middleware (auth, CORS, logging, request_log)
 │   ├── web/                     # embedded admin SPA: web.go (go:embed) + assets/ (vanilla JS)
 │   └── admin/admin.go           # /admin/* JSON API
@@ -35,7 +36,8 @@ ai-media-gateway/
 - `provider` imports `media` only. Adapters (`provider/fal`, …) import `provider` + `media`.
 - `accounts` imports `store`, `secret`, `provider`, `media`, `config`.
 - `httpx` imports `media`, `accounts`, `store` (error mapping + `*store.RequestLog` in ctx). It exists specifically so `server`, `admin`, and `openai` can share JSON/error helpers **without** importing `server` — `openai` must never import `server` (import cycle).
-- `server` imports `httpx`, `store`, `config`; mounts the `openai` handler passed in as a dep.
+- `server` imports `httpx`, `store`, `config`, and `mcpserver`. It mounts the `openai` handler passed in as a dep and passes that same handler to `mcpserver` with request logging.
+- `mcpserver` depends on `net/http` and the MCP SDK. It calls only the explicitly mapped media endpoints.
 - `admin` imports `httpx`, `store`, `secret`, `provider`.
 - `openai` imports `httpx`, `accounts`, `provider`, `store`, `media`.
 - `web` imports only stdlib (`embed`, `fs`, `mime`, `http`) — it is mounted by `server` at `/` with no auth; its static pages call `/admin/*` which enforces the token.

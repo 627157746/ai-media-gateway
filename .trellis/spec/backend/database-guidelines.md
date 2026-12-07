@@ -1,6 +1,6 @@
 # Database Guidelines
 
-> SQLite (`internal/store`), pure-Go driver `modernc.org/sqlite` **v1.62.0** — the only non-stdlib dependency.
+> SQLite (`internal/store`), pure-Go driver `modernc.org/sqlite` **v1.62.0**.
 
 ---
 

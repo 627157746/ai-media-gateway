@@ -7,7 +7,7 @@
 ## Style
 
 - Compact idiomatic Go; minimal comments — only where behavior is non-obvious (e.g. `finalErr`, `TransportError` Final semantics in `fal.go`/`httputil.go` are the model).
-- **stdlib-first**: the only non-stdlib dependency is `modernc.org/sqlite` (pinned v1.62.0). Any new dependency needs a version published ≥7 days ago and a justification in the task.
+- **stdlib-first**: `go.mod` lists the direct dependencies. Any new dependency needs a version published ≥7 days ago and a justification in the task or relevant code spec.
 - Routing is `net/http.ServeMux` method patterns (`"GET /v1/models"` style, see `server.go`, `openai.go` `New`). No router dependency.
 - Inject the clock where time matters: `accounts.New(…, now func() time.Time)` — pool tests run on a fake clock (`pool_test.go`).
 

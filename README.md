@@ -183,6 +183,36 @@ curl -X PATCH http://localhost:8090/admin/accounts/<id> -H "Authorization: Beare
 - 模型：填注册的模型 id（如 `seedance-2.5`、`flux-pro`、`eleven-v3`），或直通名 `fal/<fal 端点>`
 - Canvas 按模型名猜测能力类型（名字含 video/tts/image 等关键词），不读取 `/v1/models` 的 `kind`；「从平台获取」导入时会自动补 `-video` / `-tts` / `-image` 后缀，识别不对时在 Canvas 渠道编辑里手动切换能力即可。
 
+### MCP（Agent 接入）
+
+网关启动后在同一端口提供 `POST /mcp`（Streamable HTTP）。在管理后台创建一个网关访问密钥（`sk-mg-...`），通过 `Authorization: Bearer <网关密钥>` 连接。
+
+Pi 可将以下配置合并到 `~/.pi/agent/mcp.json`。把 URL 填成 Agent 能访问的网关地址，启动 Pi 前设置 `MEDIA_GATEWAY_KEY`，再运行 `pi mcp list` 验证连接。已打开的 Pi 会话可用 `/reload` 加载配置。示例超时为 360 秒，可按部署的生成耗时调整。
+
+```json
+{
+  "mcpServers": {
+    "media_gateway": {
+      "url": "http://localhost:8090/mcp",
+      "headers": { "Authorization": "Bearer ${MEDIA_GATEWAY_KEY}" },
+      "timeout": 360
+    }
+  }
+}
+```
+
+| 工具 | 必填参数 | 返回内容 |
+|---|---|---|
+| `list_models` | — | 已启用的模型、媒体类型和参数能力 |
+| `list_voices` | `model` | 指定语音模型的音色和音色模式 |
+| `generate_image` | `model`, `prompt` | MCP 图片内容或图片 URL |
+| `edit_image` | `model`, `prompt`, `images` | MCP 图片内容或图片 URL。`images` 为 HTTP(S) URL 或 data URL 数组 |
+| `create_video` | `model`, `prompt` | 异步任务 ID 和当前状态。支持按模型能力传入首尾帧或参考素材 |
+| `get_video` | `id` | 任务状态。完成后通过相对路径 `download_path` 下载 |
+| `generate_speech` | `model`, `input` | MCP 音频内容 |
+
+先用 `list_models` 选模型，按返回的能力填写可选参数。视频提交后保存任务 ID，每隔 3–5 秒调用 `get_video`，直到任务进入 `completed`、`failed` 或 `cancelled`。下载时将 `download_path` 拼到网关的源地址，向该网关发送相同的 Bearer 密钥。MCP 支持 URL 和 data URL 参考素材，内联结果对应的网关响应体上限为 16 MiB。大文件上传和长音频下载可走原有 REST 接口。
+
 ### chatgpt2api 生图与改图
 
 在管理后台「平台」添加类型 `chatgpt2api`，Base URL 填部署地址（例如 `http://192.168.110.214:3002`），再为该平台添加上游 API Key。内网服务若无需代理，可将平台代理设为「直连」。然后在「模型」添加一个图片模型，模型 ID 和上游模型均可填 `gpt-image-2.6`；同一个模型用于生图和改图，不用分别注册。
@@ -227,4 +257,4 @@ go test ./...
 go build -o bin/gateway.exe ./cmd/gateway
 ```
 
-唯一第三方依赖是 `modernc.org/sqlite`（纯 Go，无 cgo）。
+SQLite 使用纯 Go 驱动 `modernc.org/sqlite`。MCP 使用官方 Go SDK `github.com/modelcontextprotocol/go-sdk` 处理协议和工具参数校验。
