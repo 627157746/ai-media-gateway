@@ -60,6 +60,27 @@ func (c Call) BaseURL(def string) string {
 	return strings.TrimSuffix(u, "/")
 }
 
+// ChannelSource carries only the media routing configuration of the successful attempt.
+type ChannelSource struct{ BaseURL, MediaPrefix string }
+type sourceKey struct{}
+
+func WithChannelSource(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sourceKey{}, new(ChannelSource))
+}
+func GetChannelSource(ctx context.Context) *ChannelSource {
+	source, _ := ctx.Value(sourceKey{}).(*ChannelSource)
+	return source
+}
+func (c Call) RecordChannelSource(ctx context.Context) {
+	if source := GetChannelSource(ctx); source != nil {
+		var opts struct {
+			Prefix string `json:"media_url_prefix"`
+		}
+		_ = json.Unmarshal(c.Provider.Options, &opts)
+		*source = ChannelSource{BaseURL: c.BaseURL(""), MediaPrefix: opts.Prefix}
+	}
+}
+
 type Adapter interface {
 	Type() string
 }

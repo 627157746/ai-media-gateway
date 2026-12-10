@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,16 +18,17 @@ type Cooldowns struct {
 }
 
 type Config struct {
-	ListenAddr   string
-	DBPath       string
-	AdminToken   string
-	MasterKey    string
-	MaxBodyBytes int64
-	ImageTimeout time.Duration
-	HTTPTimeout  time.Duration
-	LogRetention time.Duration
-	CORSOrigins  []string
-	Cooldowns    Cooldowns
+	MCPPublicOrigin string
+	ListenAddr      string
+	DBPath          string
+	AdminToken      string
+	MasterKey       string
+	MaxBodyBytes    int64
+	ImageTimeout    time.Duration
+	HTTPTimeout     time.Duration
+	LogRetention    time.Duration
+	CORSOrigins     []string
+	Cooldowns       Cooldowns
 }
 
 func Load() (Config, error) {
@@ -69,19 +71,27 @@ func Load() (Config, error) {
 	}
 
 	cfg := Config{
-		ListenAddr:   str("LISTEN_ADDR", ":8090"),
-		DBPath:       str("DB_PATH", "data/gateway.db"),
-		AdminToken:   req("ADMIN_TOKEN"),
-		MasterKey:    req("MASTER_KEY"),
-		MaxBodyBytes: int64(num("MAX_BODY_MB", 100)) << 20,
-		ImageTimeout: dur("IMAGE_TIMEOUT", 5*time.Minute),
-		HTTPTimeout:  dur("HTTP_TIMEOUT", 5*time.Minute),
-		LogRetention: dur("LOG_RETENTION", 720*time.Hour),
-		CORSOrigins:  list(str("CORS_ORIGINS", "*")),
+		MCPPublicOrigin: os.Getenv("MCP_PUBLIC_ORIGIN"),
+		ListenAddr:      str("LISTEN_ADDR", ":8090"),
+		DBPath:          str("DB_PATH", "data/gateway.db"),
+		AdminToken:      req("ADMIN_TOKEN"),
+		MasterKey:       req("MASTER_KEY"),
+		MaxBodyBytes:    int64(num("MAX_BODY_MB", 100)) << 20,
+		ImageTimeout:    dur("IMAGE_TIMEOUT", 5*time.Minute),
+		HTTPTimeout:     dur("HTTP_TIMEOUT", 5*time.Minute),
+		LogRetention:    dur("LOG_RETENTION", 720*time.Hour),
+		CORSOrigins:     list(str("CORS_ORIGINS", "*")),
 		Cooldowns: Cooldowns{
 			MaxAttempts:  num("MAX_ATTEMPTS", 0),
 			ImageTimeout: dur("IMAGE_TIMEOUT", 5*time.Minute),
 		},
+	}
+	if cfg.MCPPublicOrigin != "" {
+		pub, err := url.Parse(cfg.MCPPublicOrigin)
+		if err != nil || pub.Scheme != "https" || pub.Hostname() == "" || pub.User != nil || pub.RawQuery != "" || pub.Fragment != "" || (pub.Path != "" && pub.Path != "/") {
+			return Config{}, fmt.Errorf("configure MCP_PUBLIC_ORIGIN as an HTTPS origin")
+		}
+		cfg.MCPPublicOrigin = "https://" + pub.Host
 	}
 	if len(missing) > 0 {
 		return Config{}, fmt.Errorf("missing required env vars: %s", strings.Join(missing, ", "))

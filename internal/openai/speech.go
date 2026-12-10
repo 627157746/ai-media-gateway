@@ -114,6 +114,7 @@ func (h *handler) speech(w http.ResponseWriter, r *http.Request) {
 	pr, err := h.pool.Do(r.Context(), res, func(ctx context.Context, c provider.Call) error {
 		out, err := sp.Speak(ctx, c, sreq)
 		if err == nil {
+			c.RecordChannelSource(ctx)
 			audio = out
 		}
 		return err

@@ -16,7 +16,8 @@ const imageSaveInstructions = " Each image has a url. Download absolute URLs dir
 type gatewayOriginKey struct{}
 
 // New 创建无状态 Streamable HTTP 服务和图片下载路由。
-func New(api http.Handler, maxBodyBytes int64, dbPath string) http.Handler {
+func New(api http.Handler, maxBodyBytes int64, dbPath, publicOrigin string) http.Handler {
+	relay := newChannelRelay(publicOrigin)
 	audio := &audioFiles{dir: audioDir(dbPath)}
 	cache := &mediaCache{items: make(map[string]cachedMedia)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "ai-media-gateway", Version: "1.0.0"}, &mcp.ServerOptions{
@@ -80,10 +81,16 @@ func New(api http.Handler, maxBodyBytes int64, dbPath string) http.Handler {
 			scheme = "https"
 		}
 		origin := url.URL{Scheme: scheme, Host: r.Host}
-		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), gatewayOriginKey{}, origin)))
+		ctx := r.Context()
+		if relay.public != nil && strings.EqualFold(r.Host, relay.public.Host) {
+			ctx = context.WithValue(ctx, relayKey{}, relay)
+			origin = *relay.public
+		}
+		h.ServeHTTP(w, r.WithContext(context.WithValue(ctx, gatewayOriginKey{}, origin)))
 	})))
 	mux.HandleFunc(ImageDownloadRoute, cache.serve)
 	mux.HandleFunc(AudioDownloadRoute, audio.serve)
+	mux.HandleFunc(ChannelMediaRoute, relay.serve)
 	return mux
 }
 

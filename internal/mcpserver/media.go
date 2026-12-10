@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"ai-media-gateway/internal/provider"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -148,6 +149,7 @@ type imageItem struct {
 }
 
 func callImage(ctx context.Context, api http.Handler, path string, args any, cache *mediaCache) (*mcp.CallToolResult, error) {
+	ctx = provider.WithChannelSource(ctx)
 	res, err := call(ctx, api, http.MethodPost, path, args)
 	if err != nil {
 		return nil, err
@@ -172,7 +174,11 @@ func callImage(ctx context.Context, api http.Handler, path string, args any, cac
 			if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 				return nil, errors.New("media gateway returned an invalid image URL")
 			}
-			items[i] = imageItem{URL: img.URL}
+			link, err := channelLink(ctx, u, img.URL, "image/")
+			if err != nil {
+				return nil, err
+			}
+			items[i] = imageItem{URL: link}
 		case len(img.B64) > 0:
 			mimeType := http.DetectContentType(img.B64)
 			if !strings.HasPrefix(mimeType, "image/") {
@@ -199,6 +205,7 @@ func callSpeech(ctx context.Context, api http.Handler, in speechInput, cache *au
 	if !ok || origin.Hostname() == "" {
 		return nil, errors.New("missing gateway origin for speech download")
 	}
+	ctx = provider.WithChannelSource(ctx)
 	path, err := cache.save(ctx, api, in)
 	if err != nil {
 		return nil, err
@@ -206,6 +213,15 @@ func callSpeech(ctx context.Context, api http.Handler, in speechInput, cache *au
 	if strings.HasPrefix(path, audioDownloadPrefix) {
 		origin.Path = path
 		path = origin.String()
+	} else {
+		u, err := url.Parse(path)
+		if err != nil {
+			return nil, err
+		}
+		path, err = channelLink(ctx, u, path, "audio/")
+		if err != nil {
+			return nil, err
+		}
 	}
 	return jsonResult(map[string]any{"url": path})
 }

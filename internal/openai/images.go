@@ -179,6 +179,7 @@ func (h *handler) runImage(w http.ResponseWriter, r *http.Request, modelID strin
 	pr, err := h.pool.Do(r.Context(), res, func(ctx context.Context, c provider.Call) error {
 		out, err := gen.GenerateImage(ctx, c, req)
 		if err == nil {
+			c.RecordChannelSource(ctx)
 			result = out
 			stream = c.Stream
 		}

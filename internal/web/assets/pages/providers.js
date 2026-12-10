@@ -232,6 +232,7 @@ async function addPlatformSheet(providers, reload) {
 function providerEditSheet(p, reload) {
   const opts = p.options || {};
   const baseIn = h('input', { type: 'url', value: p.base_url || '', placeholder: TYPE_DEFAULTS[p.type] || '' });
+  const mediaPrefix = h('input', { type: 'url', value: opts.media_url_prefix || '', placeholder: 'http://files.lan:3002/images/' });
   const passIn = h('input', { type: 'checkbox', checked: opts.passthrough !== false });
   const enabledIn = h('input', { type: 'checkbox', checked: p.enabled });
   const proxy = proxyField(p.proxy_url || '', '继承全局代理');
@@ -241,6 +242,7 @@ function providerEditSheet(p, reload) {
     h('div', null,
       field('平台类型', h('input', { type: 'text', value: typeLabel(p.type), disabled: true })),
       field('Base URL', baseIn, '留空使用该平台的默认上游地址'),
+      field('媒体地址前缀', mediaPrefix, '可留空；仅独立文件服务或内网域名需要填写，以 / 结尾的完整目录地址'),
       field('代理', proxy.el),
       h('label', { class: 'check' }, passIn, ' 允许直通调用'),
       h('label', { class: 'check mt4' }, enabledIn, ' 启用'),
@@ -250,10 +252,14 @@ function providerEditSheet(p, reload) {
         err.textContent = '';
         const v = voice.value();
         try {
+          if (mediaPrefix.value.trim()) {
+            const u = new URL(mediaPrefix.value.trim());
+            if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash || u.pathname === '/' || !u.pathname.endsWith('/')) throw new Error('媒体地址前缀须为以 / 结尾的 HTTP(S) 文件目录，不含凭证、查询或片段');
+          }
           await admin(`/admin/providers/${p.id}`, {
             method: 'PATCH', json: {
               base_url: baseIn.value.trim(), proxy_url: proxy.value(), enabled: enabledIn.checked,
-              options: mergeOpts(opts, { passthrough: passIn.checked, default_voice: v.default_voice, voices: v.voices }),
+              options: mergeOpts(opts, { media_url_prefix: mediaPrefix.value.trim(), passthrough: passIn.checked, default_voice: v.default_voice, voices: v.voices }),
             },
           });
           close(); toast('已保存', 'ok'); reload();
