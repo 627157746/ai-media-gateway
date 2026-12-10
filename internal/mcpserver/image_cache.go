@@ -20,7 +20,7 @@ const (
 // ImageDownloadRoute 是 MCP 内嵌图片转换后使用的下载路由。
 const ImageDownloadRoute = "GET " + imageDownloadPrefix + "{id}"
 
-// AudioDownloadRoute serves cached MCP speech with gateway authentication.
+// AudioDownloadRoute serves cached MCP speech via short-lived random links without authentication.
 const AudioDownloadRoute = "GET " + audioDownloadPrefix + "{id}"
 
 type cachedMedia struct {

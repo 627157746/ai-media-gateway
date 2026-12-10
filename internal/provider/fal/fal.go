@@ -775,6 +775,9 @@ func (a Adapter) Speak(ctx context.Context, c provider.Call, r media.SpeechReque
 	if u == "" {
 		return nil, &media.UpstreamError{Class: media.ClassUpstream, Final: true, Message: withRequestID("fal result has no audio url", h.RequestID)}
 	}
+	if r.PreferURL {
+		return &media.Audio{URL: u}, nil
+	}
 	client := c.Stream
 	if client == nil {
 		client = http.DefaultClient

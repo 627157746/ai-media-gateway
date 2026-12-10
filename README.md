@@ -217,7 +217,7 @@ MCP 的工具说明会提示 Agent 把成品保存到当前项目，图片放在
 
 MCP 生图和改图统一返回 `structuredContent.data[].url`。`chatgpt2api` 等支持 URL 的平台直接返回图片地址。仅返回图片数据的平台会得到网关相对路径 `/mcp/images/{id}`，并标记 `requires_gateway_key: true`。使用网关地址和 Bearer 密钥下载这类原图，链接有效期为 15 分钟。
 
-语音返回包含网关协议、主机和端口的完整 `url`，不内嵌音频。用同一网关的 Bearer 密钥下载；音频在网关进程内缓存 15 分钟，重启后链接失效。REST `/v1/audio/speech` 仍直接返回音频流。
+语音只返回完整 `url`。上游有音频地址时原样返回，不下载、不缓存，有效期由上游决定。仅当上游返回音频数据时，网关才流式保存到数据库同级的 `mcp-audio/`，提供 15 分钟免鉴权下载。过期即不可访问，启动时和运行中每分钟清理过期文件；重启不会清除未过期文件。合成仍需网关密钥。REST `/v1/audio/speech` 仍直接返回音频流。
 
 视频提交后保存任务 ID，每隔 3–5 秒调用 `get_video`，直到任务进入 `completed`、`failed` 或 `cancelled`。下载时将 `download_path` 拼到网关的源地址，向该网关发送相同的 Bearer 密钥。MCP 支持 URL 和 data URL 参考素材，内联结果对应的网关响应体上限为 16 MiB。大文件上传和长音频下载可走原有 REST 接口。
 

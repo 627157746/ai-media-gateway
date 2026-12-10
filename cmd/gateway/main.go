@@ -13,6 +13,7 @@ import (
 	"ai-media-gateway/internal/accounts"
 	"ai-media-gateway/internal/admin"
 	"ai-media-gateway/internal/config"
+	"ai-media-gateway/internal/mcpserver"
 	"ai-media-gateway/internal/netproxy"
 	"ai-media-gateway/internal/openai"
 	"ai-media-gateway/internal/secret"
@@ -67,6 +68,7 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go mcpserver.CleanAudioFiles(ctx, cfg.DBPath)
 
 	go func() {
 		t := time.NewTicker(time.Hour)

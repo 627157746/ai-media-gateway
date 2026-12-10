@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,6 +25,9 @@ type response struct {
 	status   int
 	body     bytes.Buffer
 	tooLarge bool
+	sink     io.Writer
+	written  int
+	writeErr error
 }
 
 func (r *response) Header() http.Header { return r.header }
@@ -37,15 +39,27 @@ func (r *response) WriteHeader(status int) {
 }
 
 func (r *response) Write(p []byte) (int, error) {
-	if r.tooLarge || len(p) > maxToolResponseBytes-r.body.Len() {
+	if r.tooLarge || len(p) > maxToolResponseBytes-r.written {
 		r.tooLarge = true
 		return 0, errResponseTooLarge
 	}
 	r.WriteHeader(http.StatusOK)
+	r.written += len(p)
+	if r.sink != nil && r.status/100 == 2 {
+		n, err := r.sink.Write(p)
+		if err != nil {
+			r.writeErr = err
+		}
+		return n, err
+	}
 	return r.body.Write(p)
 }
 
 func call(ctx context.Context, api http.Handler, method, path string, args any) (*response, error) {
+	return callTo(ctx, api, method, path, args, nil)
+}
+
+func callTo(ctx context.Context, api http.Handler, method, path string, args any, sink io.Writer) (*response, error) {
 	var body io.Reader
 	if args != nil {
 		data, err := json.Marshal(args)
@@ -61,8 +75,11 @@ func call(ctx context.Context, api http.Handler, method, path string, args any) 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res := &response{header: make(http.Header)}
+	res := &response{header: make(http.Header), sink: sink}
 	api.ServeHTTP(res, req)
+	if res.writeErr != nil {
+		return nil, res.writeErr
+	}
 	if res.tooLarge {
 		return nil, errResponseTooLarge
 	}
@@ -177,23 +194,18 @@ func callImage(ctx context.Context, api http.Handler, path string, args any, cac
 	return jsonResult(map[string]any{"created": out.Created, "data": items})
 }
 
-func callSpeech(ctx context.Context, api http.Handler, in speechInput, cache *mediaCache) (*mcp.CallToolResult, error) {
+func callSpeech(ctx context.Context, api http.Handler, in speechInput, cache *audioFiles) (*mcp.CallToolResult, error) {
 	origin, ok := ctx.Value(gatewayOriginKey{}).(url.URL)
 	if !ok || origin.Hostname() == "" {
 		return nil, errors.New("missing gateway origin for speech download")
 	}
-	res, err := call(ctx, api, http.MethodPost, "/v1/audio/speech", in)
+	path, err := cache.save(ctx, api, in)
 	if err != nil {
 		return nil, err
 	}
-	mimeType, _, _ := mime.ParseMediaType(res.header.Get("Content-Type"))
-	if !strings.HasPrefix(mimeType, "audio/") || res.body.Len() == 0 {
-		return nil, errors.New("media gateway returned invalid audio data")
+	if strings.HasPrefix(path, audioDownloadPrefix) {
+		origin.Path = path
+		path = origin.String()
 	}
-	paths, err := cache.put(audioDownloadPrefix, []cachedMedia{{data: res.body.Bytes(), mimeType: mimeType}}, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	origin.Path = paths[0]
-	return jsonResult(map[string]any{"url": origin.String(), "mime_type": mimeType, "requires_gateway_key": true})
+	return jsonResult(map[string]any{"url": path})
 }

@@ -155,6 +155,9 @@ func (f *mcpFakeAPI) handler() http.Handler {
 	m.HandleFunc("POST /v1/audio/speech", func(w http.ResponseWriter, r *http.Request) {
 		body := f.record(r)
 		switch body["model"] {
+		case "tts-url":
+			w.Header().Set("Location", "https://cdn.example.com/voice.mp3?sig=abc")
+			w.WriteHeader(http.StatusNoContent)
 		case "tts-ok":
 			w.Header().Set("Content-Type", "audio/mpeg")
 			w.WriteHeader(http.StatusOK)
@@ -304,7 +307,7 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 	api := &mcpFakeAPI{png: mcpImageBytes(t, "image/png"), jpg: mcpImageBytes(t, "image/jpeg")}
 	f := &mcpFixture{t: t, st: st, api: api, key: key}
 	f.srv = server.New(server.Deps{
-		Config: config.Config{AdminToken: "adm-token", MaxBodyBytes: 4 << 20, CORSOrigins: []string{"*"}},
+		Config: config.Config{DBPath: filepath.Join(t.TempDir(), "gateway.db"), AdminToken: "adm-token", MaxBodyBytes: 4 << 20, CORSOrigins: []string{"*"}},
 		Store:  st,
 		OpenAI: api.handler(),
 	})
@@ -902,6 +905,15 @@ func TestMCPVideoLifecycle(t *testing.T) {
 	}
 }
 
+func TestMCPNativeSpeechURL(t *testing.T) {
+	f := newMCPFixture(t)
+	f.connect()
+	result := mcpStructured(t, f.callTool("generate_speech", map[string]any{"model": "tts-url", "input": "hi"}))
+	if len(result) != 1 || result["url"] != "https://cdn.example.com/voice.mp3?sig=abc" {
+		t.Fatalf("unexpected result: %v", result)
+	}
+}
+
 // TestMCPGenerateSpeech 覆盖语音下载地址、鉴权与原始文件。
 func TestMCPGenerateSpeech(t *testing.T) {
 	f := newMCPFixture(t)
@@ -916,7 +928,7 @@ func TestMCPGenerateSpeech(t *testing.T) {
 	if _, exists := result["download_path"]; exists {
 		t.Fatal("unexpected relative download path")
 	}
-	if !strings.HasPrefix(path, f.hs.URL+"/mcp/audio/") || result["mime_type"] != "audio/mpeg" || result["requires_gateway_key"] != true {
+	if !strings.HasPrefix(path, f.hs.URL+"/mcp/audio/") || len(result) != 1 {
 		t.Fatalf("unexpected speech result: %v", result)
 	}
 	if len(res.Content) != 1 {
@@ -926,7 +938,10 @@ func TestMCPGenerateSpeech(t *testing.T) {
 	if !ok || !strings.Contains(tc.Text, path) {
 		t.Fatal("missing download path in text content")
 	}
-	f.requireCachedImage(t, path, []byte("ID3fakemp3"), "audio/mpeg")
+	code, header, body := f.download(t, path, "")
+	if code != http.StatusOK || header.Get("Content-Type") != "audio/mpeg" || string(body) != "ID3fakemp3" {
+		t.Fatalf("anonymous download: status=%d headers=%v body=%q", code, header, body)
+	}
 	call := f.api.last(t)
 	if call.Path != "/v1/audio/speech" {
 		t.Fatalf("上游调用 = %+v", call)

@@ -121,6 +121,9 @@ func (Adapter) Speak(ctx context.Context, c provider.Call, r media.SpeechRequest
 			Message: "heygen returned no audio_url", Final: true}
 	}
 
+	if r.PreferURL {
+		return &media.Audio{URL: out.Data.AudioURL}, nil
+	}
 	// Fetch the produced file. This is the unbounded client on purpose.
 	client := c.Stream
 	if client == nil {

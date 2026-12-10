@@ -16,7 +16,8 @@ const imageSaveInstructions = " Each image has a url. Download absolute URLs dir
 type gatewayOriginKey struct{}
 
 // New 创建无状态 Streamable HTTP 服务和图片下载路由。
-func New(api http.Handler, maxBodyBytes int64) http.Handler {
+func New(api http.Handler, maxBodyBytes int64, dbPath string) http.Handler {
+	audio := &audioFiles{dir: audioDir(dbPath)}
 	cache := &mediaCache{items: make(map[string]cachedMedia)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "ai-media-gateway", Version: "1.0.0"}, &mcp.ServerOptions{
 		Instructions: "Call list_models with the relevant kind (image, video, or speech) and use a model ID and parameters supported by its capabilities. For speech, list_voices shows available voices and the voice mode. For video, keep the task ID and poll get_video every 3–5 seconds until a terminal status. Save successful media outputs under the current project unless the user specifies a different path. Use .medias/images/ for images, .medias/audio/ for speech, and .medias/videos/ for video. Verify the file was saved and report its project-relative path using forward slashes.",
@@ -61,9 +62,9 @@ func New(api http.Handler, maxBodyBytes int64) http.Handler {
 			}
 			return callVideo(ctx, api, http.MethodGet, "/v1/videos/"+url.PathEscape(in.ID), nil)
 		})
-	addTool(s, "generate_speech", "Synthesize speech. Use the model's supported voice mode and format. Download the returned absolute url directly. Send the gateway key only to the configured MCP gateway origin. Download within 15 minutes and save the file by its actual MIME type to .medias/audio/ under the current project unless the user specifies a different path. Report the saved relative path.", false,
+	addTool(s, "generate_speech", "Synthesize speech. Use the model's supported voice mode and format. Download the returned absolute url directly without gateway credentials (gateway-hosted links expire after 15 minutes; upstream URLs follow provider expiry) and save the file by its actual MIME type to .medias/audio/ under the current project unless the user specifies a different path. Report the saved relative path.", false,
 		func(ctx context.Context, in speechInput) (*mcp.CallToolResult, error) {
-			return callSpeech(ctx, api, in, cache)
+			return callSpeech(ctx, api, in, audio)
 		})
 
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{
@@ -82,7 +83,7 @@ func New(api http.Handler, maxBodyBytes int64) http.Handler {
 		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), gatewayOriginKey{}, origin)))
 	})))
 	mux.HandleFunc(ImageDownloadRoute, cache.serve)
-	mux.HandleFunc(AudioDownloadRoute, cache.serve)
+	mux.HandleFunc(AudioDownloadRoute, audio.serve)
 	return mux
 }
 

@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -200,7 +201,16 @@ func VoiceModeFromOptions(opts []byte) VoiceMode {
 	return VoiceSpecFromOptions(opts).Mode
 }
 
+// SpeechURLMode is an internal request marker, never populated from public REST input.
+type SpeechURLMode struct{}
+
+func PreferSpeechURL(ctx context.Context) bool {
+	v, _ := ctx.Value(SpeechURLMode{}).(bool)
+	return v
+}
+
 type SpeechRequest struct {
+	PreferURL     bool
 	Input         string
 	Voice         string
 	VoiceResolved bool // Voice is already a vendor id; adapters must not remap it
@@ -216,6 +226,7 @@ type SpeechRequest struct {
 }
 
 type Audio struct {
+	URL         string // Native result when PreferURL is set; otherwise Body is populated.
 	Body        io.ReadCloser
 	ContentType string
 }

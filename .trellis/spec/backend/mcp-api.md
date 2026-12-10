@@ -6,7 +6,7 @@ The MCP endpoint gives Agents access to the gateway's media operations on the ex
 
 ## Signatures
 
-- `mcpserver.New(api http.Handler, maxBodyBytes int64) http.Handler`
+- `mcpserver.New(api http.Handler, maxBodyBytes int64, dbPath string) http.Handler`
 - `POST /mcp` uses stateless Streamable HTTP. Requests use `Authorization: Bearer <gateway key>` and MCP JSON-RPC. There is no HTTP session to retain or close.
 - `GET /mcp/images/{id}` uses the same gateway key to serve byte-backed MCP image results.
 - The official, pinned `github.com/modelcontextprotocol/go-sdk` (v1.9.0, published 2026-11-17) implements version negotiation, transport, JSON-RPC, and inferred input schema validation.
@@ -27,7 +27,7 @@ The MCP endpoint gives Agents access to the gateway's media operations on the ex
 
 Reference media are HTTP(S) URLs or data URLs. Both MCP image tools set `response_format: "url"` on the internal media request and return `{created, data: [{url, requires_gateway_key?}]}` as structured content and JSON text. For native HTTP(S) results, `url` is the upstream address. For inline image bytes, `url` is a relative gateway path and `requires_gateway_key` is `true`. The gateway serves original bytes and their detected MIME type for 15 minutes from a process-local cache. The cache holds up to 64 MiB and 1024 items. Server restarts clear it. The public REST image endpoints retain their existing response contract.
 
-Speech returns `{url, mime_type, requires_gateway_key: true}` as structured JSON and text. GET the absolute URL directly, sending the gateway key only to the configured MCP origin. The URL uses the incoming request host and TLS scheme, not forwarding headers. Audio and inline images share the same process-local cache, capacity and lifetime. REST speech still streams bytes.
+Speech returns only `{url}` as structured JSON and text. Forward native HTTP(S) audio URLs unchanged without fetching or caching. For byte-only results, stream to the database sibling directory mcp-audio and return an anonymous absolute URL based on the request host and TLS scheme. Local links expire after 15 minutes; sweep expired files at startup and every minute. Generation still requires the gateway key. REST speech still streams bytes.
 
 Video results with a downloadable asset use `download_path`, relative to the gateway origin. The client downloads directly from `GET /v1/videos/{id}/content` using the gateway key. List and video results also render structured JSON as a text block.
 

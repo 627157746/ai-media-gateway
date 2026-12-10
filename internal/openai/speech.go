@@ -90,6 +90,7 @@ func (h *handler) speech(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sreq := media.SpeechRequest{
+		PreferURL:      media.PreferSpeechURL(r.Context()),
 		Input:          in.Input,
 		Voice:          in.Voice,
 		VoiceResolved:  voiceResolved,
@@ -120,6 +121,11 @@ func (h *handler) speech(w http.ResponseWriter, r *http.Request) {
 	logFill(r, in.Model, &res, &pr)
 	if err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	if sreq.PreferURL && audio.URL != "" {
+		w.Header().Set("Location", audio.URL)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	defer audio.Body.Close()
