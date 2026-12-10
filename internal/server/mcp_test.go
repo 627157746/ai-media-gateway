@@ -912,8 +912,11 @@ func TestMCPGenerateSpeech(t *testing.T) {
 	})
 	mcpRequireOK(t, res)
 	result := mcpStructured(t, res)
-	path, _ := result["download_path"].(string)
-	if !strings.HasPrefix(path, "/mcp/audio/") || result["mime_type"] != "audio/mpeg" || result["requires_gateway_key"] != true {
+	path, _ := result["url"].(string)
+	if _, exists := result["download_path"]; exists {
+		t.Fatal("unexpected relative download path")
+	}
+	if !strings.HasPrefix(path, f.hs.URL+"/mcp/audio/") || result["mime_type"] != "audio/mpeg" || result["requires_gateway_key"] != true {
 		t.Fatalf("unexpected speech result: %v", result)
 	}
 	if len(res.Content) != 1 {

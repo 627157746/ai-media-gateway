@@ -13,6 +13,8 @@ import (
 
 const imageSaveInstructions = " Each image has a url. Download absolute URLs directly. Resolve relative URLs against the gateway origin and send the gateway key to that origin only. Save the original to .medias/images/ under the current project unless the user specifies a different path. Report the saved relative path."
 
+type gatewayOriginKey struct{}
+
 // New 创建无状态 Streamable HTTP 服务和图片下载路由。
 func New(api http.Handler, maxBodyBytes int64) http.Handler {
 	cache := &mediaCache{items: make(map[string]cachedMedia)}
@@ -59,7 +61,7 @@ func New(api http.Handler, maxBodyBytes int64) http.Handler {
 			}
 			return callVideo(ctx, api, http.MethodGet, "/v1/videos/"+url.PathEscape(in.ID), nil)
 		})
-	addTool(s, "generate_speech", "Synthesize speech. Use the model's supported voice mode and format. Download download_path from the gateway origin with the gateway key within 15 minutes and save the file by its actual MIME type to .medias/audio/ under the current project unless the user specifies a different path. Report the saved relative path.", false,
+	addTool(s, "generate_speech", "Synthesize speech. Use the model's supported voice mode and format. Download the returned absolute url directly. Send the gateway key only to the configured MCP gateway origin. Download within 15 minutes and save the file by its actual MIME type to .medias/audio/ under the current project unless the user specifies a different path. Report the saved relative path.", false,
 		func(ctx context.Context, in speechInput) (*mcp.CallToolResult, error) {
 			return callSpeech(ctx, api, in, cache)
 		})
@@ -71,7 +73,14 @@ func New(api http.Handler, maxBodyBytes int64) http.Handler {
 		PropagateRequestCancellation: true,
 	})
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", http.NewCrossOriginProtection().Handler(h))
+	mux.Handle("/mcp", http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		origin := url.URL{Scheme: scheme, Host: r.Host}
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), gatewayOriginKey{}, origin)))
+	})))
 	mux.HandleFunc(ImageDownloadRoute, cache.serve)
 	mux.HandleFunc(AudioDownloadRoute, cache.serve)
 	return mux

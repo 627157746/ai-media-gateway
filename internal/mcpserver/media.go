@@ -178,6 +178,10 @@ func callImage(ctx context.Context, api http.Handler, path string, args any, cac
 }
 
 func callSpeech(ctx context.Context, api http.Handler, in speechInput, cache *mediaCache) (*mcp.CallToolResult, error) {
+	origin, ok := ctx.Value(gatewayOriginKey{}).(url.URL)
+	if !ok || origin.Hostname() == "" {
+		return nil, errors.New("missing gateway origin for speech download")
+	}
 	res, err := call(ctx, api, http.MethodPost, "/v1/audio/speech", in)
 	if err != nil {
 		return nil, err
@@ -190,5 +194,6 @@ func callSpeech(ctx context.Context, api http.Handler, in speechInput, cache *me
 	if err != nil {
 		return nil, err
 	}
-	return jsonResult(map[string]any{"download_path": paths[0], "mime_type": mimeType, "requires_gateway_key": true})
+	origin.Path = paths[0]
+	return jsonResult(map[string]any{"url": origin.String(), "mime_type": mimeType, "requires_gateway_key": true})
 }
