@@ -130,7 +130,7 @@ type imageItem struct {
 	RequiresGatewayKey bool   `json:"requires_gateway_key,omitempty"`
 }
 
-func callImage(ctx context.Context, api http.Handler, path string, args any, cache *imageCache) (*mcp.CallToolResult, error) {
+func callImage(ctx context.Context, api http.Handler, path string, args any, cache *mediaCache) (*mcp.CallToolResult, error) {
 	res, err := call(ctx, api, http.MethodPost, path, args)
 	if err != nil {
 		return nil, err
@@ -146,7 +146,7 @@ func callImage(ctx context.Context, api http.Handler, path string, args any, cac
 		return nil, errors.New("media gateway returned an invalid image result")
 	}
 	items := make([]imageItem, len(out.Data))
-	var pending []cachedImage
+	var pending []cachedMedia
 	var cachedIndices []int
 	for i, img := range out.Data {
 		switch {
@@ -161,13 +161,13 @@ func callImage(ctx context.Context, api http.Handler, path string, args any, cac
 			if !strings.HasPrefix(mimeType, "image/") {
 				return nil, errors.New("media gateway returned unrecognized image data")
 			}
-			pending = append(pending, cachedImage{data: img.B64, mimeType: mimeType})
+			pending = append(pending, cachedMedia{data: img.B64, mimeType: mimeType})
 			cachedIndices = append(cachedIndices, i)
 		default:
 			return nil, errors.New("media gateway returned an empty image")
 		}
 	}
-	paths, err := cache.put(pending, time.Now())
+	paths, err := cache.put(imageDownloadPrefix, pending, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func callImage(ctx context.Context, api http.Handler, path string, args any, cac
 	return jsonResult(map[string]any{"created": out.Created, "data": items})
 }
 
-func callSpeech(ctx context.Context, api http.Handler, in speechInput) (*mcp.CallToolResult, error) {
+func callSpeech(ctx context.Context, api http.Handler, in speechInput, cache *mediaCache) (*mcp.CallToolResult, error) {
 	res, err := call(ctx, api, http.MethodPost, "/v1/audio/speech", in)
 	if err != nil {
 		return nil, err
@@ -186,5 +186,9 @@ func callSpeech(ctx context.Context, api http.Handler, in speechInput) (*mcp.Cal
 	if !strings.HasPrefix(mimeType, "audio/") || res.body.Len() == 0 {
 		return nil, errors.New("media gateway returned invalid audio data")
 	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.AudioContent{Data: res.body.Bytes(), MIMEType: mimeType}}}, nil
+	paths, err := cache.put(audioDownloadPrefix, []cachedMedia{{data: res.body.Bytes(), mimeType: mimeType}}, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return jsonResult(map[string]any{"download_path": paths[0], "mime_type": mimeType, "requires_gateway_key": true})
 }

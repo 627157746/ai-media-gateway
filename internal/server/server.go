@@ -32,6 +32,7 @@ func New(d Deps) http.Handler {
 		mediaMCP := gatewayAuth(d.Store, "", mcpserver.New(api, d.Config.MaxBodyBytes))
 		root.Handle("/mcp", mediaMCP)
 		root.Handle(mcpserver.ImageDownloadRoute, mediaMCP)
+		root.Handle(mcpserver.AudioDownloadRoute, mediaMCP)
 	}
 	if d.Admin != nil {
 		root.Handle("/admin/", adminAuth(d.Config.AdminToken, d.Admin))

@@ -15,7 +15,7 @@ const imageSaveInstructions = " Each image has a url. Download absolute URLs dir
 
 // New 创建无状态 Streamable HTTP 服务和图片下载路由。
 func New(api http.Handler, maxBodyBytes int64) http.Handler {
-	images := &imageCache{images: make(map[string]cachedImage)}
+	cache := &mediaCache{items: make(map[string]cachedMedia)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "ai-media-gateway", Version: "1.0.0"}, &mcp.ServerOptions{
 		Instructions: "Call list_models with the relevant kind (image, video, or speech) and use a model ID and parameters supported by its capabilities. For speech, list_voices shows available voices and the voice mode. For video, keep the task ID and poll get_video every 3–5 seconds until a terminal status. Save successful media outputs under the current project unless the user specifies a different path. Use .medias/images/ for images, .medias/audio/ for speech, and .medias/videos/ for video. Verify the file was saved and report its project-relative path using forward slashes.",
 	})
@@ -36,7 +36,7 @@ func New(api http.Handler, maxBodyBytes int64) http.Handler {
 			return callImage(ctx, api, "/v1/images/generations", struct {
 				imageInput
 				ResponseFormat string `json:"response_format"`
-			}{in, "url"}, images)
+			}{in, "url"}, cache)
 		})
 	addTool(s, "edit_image", "Edit images supplied as HTTP(S) URLs or data URLs."+imageSaveInstructions, false,
 		func(ctx context.Context, in editInput) (*mcp.CallToolResult, error) {
@@ -46,7 +46,7 @@ func New(api http.Handler, maxBodyBytes int64) http.Handler {
 			return callImage(ctx, api, "/v1/images/edits", struct {
 				editInput
 				ResponseFormat string `json:"response_format"`
-			}{in, "url"}, images)
+			}{in, "url"}, cache)
 		})
 	addTool(s, "create_video", "Submit a video generation job and return its task ID. Poll get_video for the result and save the completed video to .medias/videos/ under the current project unless the user specifies a different path.", false,
 		func(ctx context.Context, in videoInput) (*mcp.CallToolResult, error) {
@@ -59,9 +59,9 @@ func New(api http.Handler, maxBodyBytes int64) http.Handler {
 			}
 			return callVideo(ctx, api, http.MethodGet, "/v1/videos/"+url.PathEscape(in.ID), nil)
 		})
-	addTool(s, "generate_speech", "Synthesize speech. Use the model's supported voice mode and format. Decode the returned audio content and save it by its actual MIME type to .medias/audio/ under the current project unless the user specifies a different path. Report the saved relative path.", false,
+	addTool(s, "generate_speech", "Synthesize speech. Use the model's supported voice mode and format. Download download_path from the gateway origin with the gateway key within 15 minutes and save the file by its actual MIME type to .medias/audio/ under the current project unless the user specifies a different path. Report the saved relative path.", false,
 		func(ctx context.Context, in speechInput) (*mcp.CallToolResult, error) {
-			return callSpeech(ctx, api, in)
+			return callSpeech(ctx, api, in, cache)
 		})
 
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{
@@ -72,7 +72,8 @@ func New(api http.Handler, maxBodyBytes int64) http.Handler {
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", http.NewCrossOriginProtection().Handler(h))
-	mux.HandleFunc(ImageDownloadRoute, images.serve)
+	mux.HandleFunc(ImageDownloadRoute, cache.serve)
+	mux.HandleFunc(AudioDownloadRoute, cache.serve)
 	return mux
 }
 

@@ -21,11 +21,13 @@ The MCP endpoint gives Agents access to the gateway's media operations on the ex
 | `edit_image` | `model`, `prompt`, `images` | `POST /v1/images/edits` | image URLs |
 | `create_video` | `model`, `prompt` | `POST /v1/videos` | structured task JSON |
 | `get_video` | `id` | `GET /v1/videos/{id}` | structured task JSON |
-| `generate_speech` | `model`, `input` | `POST /v1/audio/speech` | audio content |
+| `generate_speech` | `model`, `input` | `POST /v1/audio/speech` | JSON download path and MIME type |
 
 `list_models` accepts an optional string `kind`: `image`, `video`, or `speech`. When omitted or empty, all enabled models on enabled providers are returned. The REST handler applies the filter before resolving capabilities. Each matching model retains its capabilities, and no matches returns `data: []`.
 
 Reference media are HTTP(S) URLs or data URLs. Both MCP image tools set `response_format: "url"` on the internal media request and return `{created, data: [{url, requires_gateway_key?}]}` as structured content and JSON text. For native HTTP(S) results, `url` is the upstream address. For inline image bytes, `url` is a relative gateway path and `requires_gateway_key` is `true`. The gateway serves original bytes and their detected MIME type for 15 minutes from a process-local cache. The cache holds up to 64 MiB and 1024 items. Server restarts clear it. The public REST image endpoints retain their existing response contract.
+
+Speech returns `{download_path, mime_type, requires_gateway_key: true}` as structured JSON and text. GET the relative `/mcp/audio/{id}` path with gateway authentication. Audio and inline images share the same process-local cache, capacity and lifetime. REST speech still streams bytes.
 
 Video results with a downloadable asset use `download_path`, relative to the gateway origin. The client downloads directly from `GET /v1/videos/{id}/content` using the gateway key. List and video results also render structured JSON as a text block.
 

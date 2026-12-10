@@ -902,7 +902,7 @@ func TestMCPVideoLifecycle(t *testing.T) {
 	}
 }
 
-// TestMCPGenerateSpeech 覆盖语音合成返回 AudioContent。
+// TestMCPGenerateSpeech 覆盖语音下载地址、鉴权与原始文件。
 func TestMCPGenerateSpeech(t *testing.T) {
 	f := newMCPFixture(t)
 	f.connect()
@@ -911,19 +911,19 @@ func TestMCPGenerateSpeech(t *testing.T) {
 		"model": "tts-ok", "input": "你好，世界", "voice": "v-1", "response_format": "mp3",
 	})
 	mcpRequireOK(t, res)
+	result := mcpStructured(t, res)
+	path, _ := result["download_path"].(string)
+	if !strings.HasPrefix(path, "/mcp/audio/") || result["mime_type"] != "audio/mpeg" || result["requires_gateway_key"] != true {
+		t.Fatalf("unexpected speech result: %v", result)
+	}
 	if len(res.Content) != 1 {
-		t.Fatalf("content 条目数 = %d", len(res.Content))
+		t.Fatalf("unexpected content: %v", res.Content)
 	}
-	audio, ok := res.Content[0].(*mcp.AudioContent)
-	if !ok {
-		t.Fatalf("content 类型 = %T，期望 audio", res.Content[0])
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok || !strings.Contains(tc.Text, path) {
+		t.Fatal("missing download path in text content")
 	}
-	if audio.MIMEType != "audio/mpeg" {
-		t.Fatalf("mimeType = %q", audio.MIMEType)
-	}
-	if string(audio.Data) != "ID3fakemp3" {
-		t.Fatalf("音频字节 = %q", audio.Data)
-	}
+	f.requireCachedImage(t, path, []byte("ID3fakemp3"), "audio/mpeg")
 	call := f.api.last(t)
 	if call.Path != "/v1/audio/speech" {
 		t.Fatalf("上游调用 = %+v", call)
